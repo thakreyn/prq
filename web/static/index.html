@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>prq</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="page">
+  <header class="head">
+    <div class="head-row">
+      <h1 id="greeting" class="greeting">Hello, Yash.</h1>
+      <p id="stats" class="stats" aria-live="polite"></p>
+    </div>
+    <nav id="filter" class="filter" aria-label="Project"></nav>
+  </header>
+
+  <section class="next" aria-labelledby="h-next">
+    <div class="section-head">
+      <h2 id="h-next">Up next <span class="count" id="c-queued"></span></h2>
+      <button id="pick-next" class="btn btn-primary" type="button" title="Pick the head of the queue (P)">Pick next</button>
+    </div>
+    <div id="lane-queued" class="row" data-empty="Queue is empty."></div>
+  </section>
+
+  <div class="board">
+    <section class="progress" aria-label="In progress">
+      <div class="lane">
+        <div class="section-head">
+          <h2>Reviewing <span class="count" id="c-reviewing"></span></h2>
+        </div>
+        <div id="lane-reviewing" class="stack" data-empty="Nothing under review."></div>
+      </div>
+      <div class="lane">
+        <div class="section-head">
+          <h2>Waiting on author <span class="count" id="c-waiting"></span></h2>
+        </div>
+        <div id="lane-waiting" class="stack" data-empty="No one owes you changes."></div>
+      </div>
+    </section>
+
+    <section class="done" aria-labelledby="h-done">
+      <div class="section-head">
+        <h2 id="h-done">Completed this week <span class="count" id="c-done"></span></h2>
+      </div>
+      <div id="lane-done" class="list" data-empty="Nothing finished yet this week."></div>
+    </section>
+  </div>
+</div>
+
+<div id="menu" class="menu" role="menu" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

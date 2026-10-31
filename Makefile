@@ -1,0 +1,36 @@
+BIN       := bin/prq
+INSTALL   := $(HOME)/.local/bin/prq
+PLIST     := $(HOME)/Library/LaunchAgents/com.prq.plist
+LABEL     := com.prq
+DOMAIN    := gui/$(shell id -u)
+ADDR      ?= 127.0.0.1:7777
+
+.PHONY: build run test install uninstall logs seed
+
+build:
+	CGO_ENABLED=0 go build -o $(BIN) .
+
+run:
+	go run . -addr $(ADDR) -db ./dev.db
+
+test:
+	go test ./...
+
+install: build
+	mkdir -p $(HOME)/.local/bin $(HOME)/.prq $(HOME)/Library/LaunchAgents
+	cp $(BIN) $(INSTALL)
+	sed 's|__HOME__|$(HOME)|g' launchd/com.prq.plist > $(PLIST)
+	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
+	launchctl bootstrap $(DOMAIN) $(PLIST)
+	@echo "prq installed; open http://$(ADDR)"
+
+uninstall:
+	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
+	rm -f $(PLIST) $(INSTALL)
+	@echo "prq removed; data left in $(HOME)/.prq"
+
+logs:
+	tail -f $(HOME)/.prq/prq.log
+
+seed:
+	./scripts/seed.sh http://$(ADDR)

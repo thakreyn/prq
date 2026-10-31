@@ -1,0 +1,605 @@
+// prq dashboard. Talks only to the same-origin JSON API in docs/API.md.
+(function () {
+  "use strict";
+
+  var NAME = "Yash";
+  var POLL_MS = 10000;
+  var STORE_KEY = "prq.project";
+  var IN_PROGRESS = ["reviewing", "waiting_on_author"];
+
+  var state = {
+    project: "",        // "" means all projects
+    data: null,         // last successful load
+    loading: false,
+    queued: false,      // a refresh was requested while one was running
+    menu: null,         // { anchor, kind, id }
+    firstRender: true,
+    pending: {}         // pr id -> true while a write is in flight
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------- small helpers ----------
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      for (var k in attrs) {
+        var v = attrs[k];
+        if (v == null || v === false) continue;
+        if (k === "class") node.className = v;
+        else if (k === "text") node.textContent = v;
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), v);
+        else node.setAttribute(k, v === true ? "" : v);
+      }
+    }
+    (children || []).forEach(function (c) {
+      if (c == null || c === false) return;
+      node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    });
+    return node;
+  }
+
+  function secondsSince(iso) {
+    if (!iso) return null;
+    return Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  }
+
+  // Coarse human duration: 45s -> "<1m", 12m, 5h, 3d, 6w.
+  function dur(sec) {
+    if (sec == null || isNaN(sec)) return "";
+    if (sec < 60) return "<1m";
+    var m = Math.floor(sec / 60);
+    if (m < 60) return m + "m";
+    var h = Math.floor(m / 60);
+    if (h < 48) return h + "h";
+    var d = Math.floor(h / 24);
+    if (d < 14) return d + "d";
+    return Math.floor(d / 7) + "w";
+  }
+
+  // Finer duration for review times: 1h 20m, 2d 4h.
+  function durFine(sec) {
+    if (sec == null || isNaN(sec)) return "";
+    var m = Math.round(sec / 60);
+    if (m < 1) return "<1m";
+    if (m < 60) return m + "m";
+    var h = Math.floor(m / 60), rm = m % 60;
+    if (h < 24) return rm ? h + "h " + rm + "m" : h + "h";
+    var d = Math.floor(h / 24), rh = h % 24;
+    return rh ? d + "d " + rh + "h" : d + "d";
+  }
+
+  function when(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    return d.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function refOf(pr) {
+    var r = pr.repo || "";
+    if (pr.number != null) r += (r ? " " : "") + "#" + pr.number;
+    return r;
+  }
+
+  function titleOf(pr) {
+    return pr.title || refOf(pr) || pr.link;
+  }
+
+  function greeting() {
+    var h = new Date().getHours();
+    var part = h >= 5 && h < 12 ? "morning" : h >= 12 && h < 17 ? "afternoon" : "evening";
+    return "Good " + part + ", " + NAME + ".";
+  }
+
+  // ---------- API ----------
+
+  function api(method, path, body) {
+    var opts = { method: method, headers: { "Accept": "application/json" } };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function (res) {
+      if (res.status === 204) return null;
+      return res.text().then(function (text) {
+        var json = null;
+        try { json = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+        if (!res.ok) {
+          var err = new Error((json && json.error) || ("Request failed (" + res.status + ")"));
+          err.status = res.status;
+          throw err;
+        }
+        return json;
+      });
+    });
+  }
+
+  function q(params) {
+    var parts = [];
+    for (var k in params) {
+      if (params[k] != null && params[k] !== "") parts.push(k + "=" + encodeURIComponent(params[k]));
+    }
+    return parts.length ? "?" + parts.join("&") : "";
+  }
+
+  // ---------- project filter (URL hash first, then localStorage) ----------
+
+  function readProject() {
+    var m = /(?:^|[#&])project=([^&]*)/.exec(location.hash);
+    if (m) return decodeURIComponent(m[1]);
+    try { return localStorage.getItem(STORE_KEY) || ""; } catch (e) { return ""; }
+  }
+
+  function setProject(name) {
+    if (name === state.project) return;
+    state.project = name;
+    try {
+      if (name) localStorage.setItem(STORE_KEY, name);
+      else localStorage.removeItem(STORE_KEY);
+    } catch (e) { /* storage blocked */ }
+    var hash = name ? "#project=" + encodeURIComponent(name) : "";
+    if (location.hash !== hash) {
+      history.replaceState(null, "", location.pathname + location.search + hash);
+    }
+    state.firstRender = true; // a filter change is a new view, not a transition
+    refresh();
+  }
+
+  window.addEventListener("hashchange", function () {
+    var p = readProject();
+    if (p !== state.project) setProject(p);
+  });
+
+  // ---------- loading ----------
+
+  function load() {
+    var project = state.project;
+    var summaryP = api("GET", "/api/summary" + q({ project: project }));
+    return Promise.all([
+      summaryP,
+      api("GET", "/api/prs" + q({ status: "queued,reviewing,waiting_on_author", project: project })),
+      api("GET", "/api/projects"),
+      // Latest state moves, to show how long an in-progress PR has sat in its lane.
+      api("GET", "/api/events" + q({ type: "picked,commented,resumed", limit: 500 })).catch(function () { return { events: [] }; }),
+      summaryP.then(function (s) {
+        return api("GET", "/api/prs" + q({ status: "done", closed_since: s.week_start, project: project }));
+      })
+    ]).then(function (r) {
+      var since = {};
+      (r[3].events || []).forEach(function (ev) {
+        // newest first: keep the first one seen per PR
+        if (!(ev.pr_id in since)) since[ev.pr_id] = ev.created_at;
+      });
+      var done = (r[4].prs || []).slice().sort(function (a, b) {
+        return Date.parse(b.closed_at) - Date.parse(a.closed_at);
+      });
+      return {
+        project: project,
+        summary: r[0],
+        open: r[1].prs || [],
+        projects: r[2].projects || [],
+        since: since,
+        done: done
+      };
+    });
+  }
+
+  function refresh() {
+    if (state.loading) { state.queued = true; return Promise.resolve(); }
+    state.loading = true;
+    return load().then(function (data) {
+      if (data.project !== state.project) return; // filter changed mid-flight
+      state.data = data;
+      clearOffline();
+      render();
+    }, function (err) {
+      showOffline(err);
+    }).then(function () {
+      state.loading = false;
+      if (state.queued) { state.queued = false; refresh(); }
+    });
+  }
+
+  // ---------- rendering ----------
+
+  function render() {
+    var d = state.data;
+    if (!d) return;
+    // Never pull the floor out from under an open menu; render when it closes.
+    if (state.menu) { state.deferred = true; return; }
+    state.deferred = false;
+
+    $("greeting").textContent = greeting();
+    renderStats(d.summary);
+    renderFilter(d.projects);
+
+    var queued = [], reviewing = [], waiting = [];
+    d.open.forEach(function (pr) {
+      if (pr.status === "queued") queued.push(pr);
+      else if (pr.status === "reviewing") reviewing.push(pr);
+      else if (pr.status === "waiting_on_author") waiting.push(pr);
+    });
+
+    setCount("c-queued", queued.length);
+    setCount("c-reviewing", reviewing.length);
+    setCount("c-waiting", waiting.length);
+    setCount("c-done", d.done.length);
+
+    $("pick-next").disabled = queued.length === 0;
+
+    reconcile($("lane-queued"), queued, cardFor);
+    reconcile($("lane-reviewing"), reviewing, cardFor);
+    reconcile($("lane-waiting"), waiting, cardFor);
+    reconcile($("lane-done"), d.done, doneRowFor);
+
+    state.firstRender = false;
+  }
+
+  function setCount(id, n) {
+    var node = $(id);
+    var t = n ? String(n) : "";
+    if (node.textContent !== t) node.textContent = t;
+  }
+
+  function renderStats(s) {
+    var parts = [
+      [s.queued, "queued"],
+      [s.reviewing + s.waiting_on_author, "in progress"],
+      [s.done_this_week, "done this week"]
+    ];
+    if (s.median_wait_seconds != null) parts.push([dur(s.median_wait_seconds), "median wait", true]);
+    var key = JSON.stringify(parts);
+    var node = $("stats");
+    if (node.dataset.key === key) return;
+    node.dataset.key = key;
+    node.textContent = "";
+    parts.forEach(function (p, i) {
+      if (i) node.appendChild(el("span", { class: "sep", "aria-hidden": "true", text: "·" }));
+      if (p[2]) node.appendChild(el("span", null, [p[1] + " ", el("b", { text: String(p[0]) })]));
+      else node.appendChild(el("span", null, [el("b", { text: String(p[0]) }), " " + p[1]]));
+    });
+  }
+
+  function renderFilter(projects) {
+    var current = state.project;
+    var shown = projects.filter(function (p) {
+      return p.open_count > 0 || p.name.toLowerCase() === current.toLowerCase();
+    });
+    var key = current + "|" + JSON.stringify(shown.map(function (p) { return [p.name, p.open_count]; }));
+    var nav = $("filter");
+    if (nav.dataset.key === key) return;
+    nav.dataset.key = key;
+    var hadFocus = nav.contains(document.activeElement) ? document.activeElement.dataset.name : null;
+    nav.textContent = "";
+    var items = [{ name: "", label: "All" }].concat(shown.map(function (p) {
+      return { name: p.name, label: p.name, n: p.open_count };
+    }));
+    items.forEach(function (it) {
+      var active = it.name.toLowerCase() === current.toLowerCase();
+      var b = el("button", {
+        type: "button",
+        "aria-pressed": active ? "true" : "false",
+        "data-name": it.name,
+        onclick: function () { setProject(it.name); }
+      }, [it.label, it.n ? el("span", { class: "n", text: String(it.n) }) : null]);
+      nav.appendChild(b);
+      if (hadFocus === it.name) b.focus();
+    });
+    // Hide the strip when there is nothing to choose between.
+    nav.hidden = shown.length < 2 && !current;
+  }
+
+  // Keyed update: reuse unchanged nodes, animate out the ones that left.
+  function reconcile(container, items, build) {
+    var existing = {};
+    Array.prototype.forEach.call(container.children, function (node) {
+      if (!node.classList.contains("leaving")) existing[node.dataset.id] = node;
+    });
+    var animate = !state.firstRender && !reducedMotion();
+    var prev = null;
+    items.forEach(function (pr) {
+      var sig = signature(pr);
+      var node = existing[pr.id];
+      var isNew = !node;
+      if (node && node.dataset.sig !== sig) {
+        var fresh = build(pr);
+        fresh.dataset.sig = sig;
+        container.replaceChild(fresh, node);
+        node = fresh;
+      } else if (!node) {
+        node = build(pr);
+        node.dataset.sig = sig;
+      }
+      delete existing[pr.id];
+      var ref = prev ? prev.nextSibling : container.firstChild;
+      if (node !== ref) container.insertBefore(node, ref);
+      if (isNew && animate) {
+        node.classList.add("entering");
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () { node.classList.remove("entering"); });
+        });
+      }
+      prev = node;
+    });
+    Object.keys(existing).forEach(function (id) {
+      var node = existing[id];
+      if (!animate) { node.remove(); return; }
+      node.classList.add("leaving");
+      setTimeout(function () { node.remove(); }, 200);
+    });
+  }
+
+  function reducedMotion() {
+    return window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function signature(pr) {
+    return JSON.stringify([
+      pr.updated_at, pr.status, pr.priority, pr.title, pr.repo, pr.number, pr.project,
+      pr.requester, pr.tags, ageText(pr), state.project, !!state.pending[pr.id]
+    ]);
+  }
+
+  // Time the card has sat in its current lane.
+  function stateSince(pr) {
+    if (pr.status === "queued") return pr.created_at;
+    if (pr.status === "done" || pr.status === "dropped") return pr.closed_at;
+    return (state.data && state.data.since[pr.id]) || pr.picked_at || pr.updated_at;
+  }
+
+  function ageText(pr) {
+    return dur(secondsSince(stateSince(pr)));
+  }
+
+  function ageTitle(pr) {
+    var a = "Added " + when(pr.created_at);
+    if (pr.status === "reviewing") return "Reviewing for " + ageText(pr) + ". " + a;
+    if (pr.status === "waiting_on_author") return "Waiting on the author for " + ageText(pr) + ". " + a;
+    return a;
+  }
+
+  function cardFor(pr) {
+    var busy = !!state.pending[pr.id];
+    var actions;
+    if (pr.status === "queued") {
+      actions = [actionBtn(pr, "pick", "Pick", busy)];
+    } else if (pr.status === "reviewing") {
+      actions = [actionBtn(pr, "comment", "Commented", busy), actionBtn(pr, "done", "Done", busy)];
+    } else {
+      actions = [actionBtn(pr, "resume", "Resume", busy), actionBtn(pr, "done", "Done", busy)];
+    }
+
+    var meta = [];
+    if (pr.project && !state.project) meta.push(el("span", { text: pr.project }));
+    if (pr.requester) meta.push(el("span", { text: "@" + pr.requester }));
+    (pr.tags || []).forEach(function (t) { meta.push(el("span", { class: "tag", text: t })); });
+
+    var ref = refOf(pr);
+    return el("article", { class: "card p" + pr.priority, "data-id": pr.id }, [
+      el("div", { class: "card-top" }, [
+        prioBtn(pr),
+        el("span", { class: "age", title: ageTitle(pr), text: ageText(pr) }),
+        moreBtn(pr)
+      ]),
+      el("a", { class: "title", href: pr.link, target: "_blank", rel: "noopener noreferrer", text: titleOf(pr) }),
+      ref && pr.title ? el("div", { class: "ref", text: ref }) : null,
+      el("div", { class: "meta" }, meta),
+      el("div", { class: "actions" }, actions)
+    ]);
+  }
+
+  function doneRowFor(pr) {
+    var review = pr.picked_at && pr.closed_at
+      ? (Date.parse(pr.closed_at) - Date.parse(pr.picked_at)) / 1000 : null;
+    var ref = refOf(pr);
+    return el("div", { class: "done-row", "data-id": pr.id }, [
+      el("div", null, [
+        el("a", { class: "title", href: pr.link, target: "_blank", rel: "noopener noreferrer", text: titleOf(pr) }),
+        ref && pr.title ? el("div", { class: "ref", text: ref }) : null
+      ]),
+      el("span", {
+        class: "dur",
+        title: review != null ? "Review took " + durFine(review) + ". Done " + when(pr.closed_at) : "Done " + when(pr.closed_at),
+        text: review != null ? durFine(review) : "n/a"
+      }),
+      moreBtn(pr)
+    ]);
+  }
+
+  function actionBtn(pr, action, label, busy) {
+    return el("button", {
+      class: "btn", type: "button", disabled: busy,
+      onclick: function () { move(pr, action); }
+    }, [label]);
+  }
+
+  function prioBtn(pr) {
+    return el("button", {
+      class: "prio p" + pr.priority, type: "button",
+      "aria-haspopup": "menu", "aria-expanded": "false",
+      "aria-label": "Priority P" + pr.priority + ". Change priority",
+      onclick: function (e) { openMenu(e.currentTarget, "prio", pr); }
+    }, ["P" + pr.priority]);
+  }
+
+  function moreBtn(pr) {
+    return el("button", {
+      class: "icon-btn", type: "button",
+      "aria-haspopup": "menu", "aria-expanded": "false",
+      "aria-label": "More actions",
+      onclick: function (e) { openMenu(e.currentTarget, "more", pr); }
+    }, ["⋯"]);
+  }
+
+  // ---------- menu ----------
+
+  var PRIO_HINT = ["urgent", "high", "normal", "low"];
+
+  function openMenu(anchor, kind, pr) {
+    if (state.menu && state.menu.anchor === anchor) { closeMenu(); return; }
+    closeMenu(true);
+    var menu = $("menu");
+    menu.textContent = "";
+    var items = [];
+    if (kind === "prio") {
+      menu.setAttribute("aria-label", "Priority");
+      for (var p = 0; p <= 3; p++) {
+        (function (p) {
+          items.push(el("button", {
+            type: "button", role: "menuitemradio",
+            "aria-checked": p === pr.priority ? "true" : "false",
+            onclick: function () { closeMenu(); setPriority(pr, p); }
+          }, [el("span", { class: "prio p" + p, text: "P" + p }), el("span", { class: "hint", text: PRIO_HINT[p] })]));
+        })(p);
+      }
+    } else {
+      menu.setAttribute("aria-label", "More actions");
+      if (pr.status === "done" || pr.status === "dropped") {
+        items.push(el("button", { type: "button", role: "menuitem", onclick: function () { closeMenu(); move(pr, "reopen"); } }, ["Reopen"]));
+      } else {
+        items.push(el("button", { type: "button", role: "menuitem", onclick: function () { closeMenu(); move(pr, "drop"); } }, ["Drop"]));
+      }
+    }
+    items.forEach(function (i) { menu.appendChild(i); });
+    menu.hidden = false;
+    anchor.setAttribute("aria-expanded", "true");
+    state.menu = { anchor: anchor, kind: kind, id: pr.id };
+    placeMenu(anchor, menu);
+    var focusItem = menu.querySelector('[aria-checked="true"]') || menu.firstChild;
+    focusItem.focus();
+  }
+
+  function placeMenu(anchor, menu) {
+    var r = anchor.getBoundingClientRect();
+    var mw = menu.offsetWidth, mh = menu.offsetHeight;
+    var left = Math.min(r.left, window.innerWidth - mw - 8);
+    var top = r.bottom + 4;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
+    menu.style.left = Math.max(8, left) + "px";
+    menu.style.top = top + "px";
+  }
+
+  function closeMenu(silent) {
+    if (!state.menu) return;
+    var anchor = state.menu.anchor;
+    state.menu = null;
+    $("menu").hidden = true;
+    anchor.setAttribute("aria-expanded", "false");
+    if (!silent && document.contains(anchor)) anchor.focus({ preventScroll: true });
+    if (state.deferred) render();
+  }
+
+  document.addEventListener("mousedown", function (e) {
+    if (!state.menu) return;
+    if ($("menu").contains(e.target) || state.menu.anchor.contains(e.target)) return;
+    closeMenu(true);
+  });
+
+  window.addEventListener("resize", function () { closeMenu(true); });
+  document.addEventListener("scroll", function () { closeMenu(true); }, true);
+
+  $("menu").addEventListener("keydown", function (e) {
+    var items = Array.prototype.slice.call($("menu").querySelectorAll("button"));
+    var i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+    else if (e.key === "Tab") { closeMenu(true); }
+  });
+
+  // ---------- writes ----------
+
+  var PAST = { pick: "Picked", comment: "Marked as commented", resume: "Resumed", done: "Marked done", drop: "Dropped", reopen: "Reopened" };
+
+  function move(pr, action) {
+    if (state.pending[pr.id]) return;
+    state.pending[pr.id] = true;
+    render();
+    api("POST", "/api/prs/" + pr.id + "/" + action)
+      .then(function () {
+        if (action === "drop" || action === "reopen") toast(PAST[action] + " " + (refOf(pr) || titleOf(pr)) + ".");
+      }, function (err) { toast(errorText(err)); })
+      .then(function () { delete state.pending[pr.id]; return refresh(); });
+  }
+
+  function setPriority(pr, p) {
+    if (p === pr.priority) return;
+    api("PATCH", "/api/prs/" + pr.id, { priority: p })
+      .catch(function (err) { toast(errorText(err)); })
+      .then(refresh);
+  }
+
+  function pickNext() {
+    var btn = $("pick-next");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    api("POST", "/api/prs/pick-next" + q({ project: state.project }))
+      .then(function (pr) {
+        toast("Picked " + (refOf(pr) || titleOf(pr)) + ".");
+      }, function (err) {
+        toast(err.status === 404 ? "Queue is empty." : errorText(err));
+      })
+      .then(refresh);
+  }
+
+  function errorText(err) {
+    var msg = err.message ? err.message.charAt(0).toUpperCase() + err.message.slice(1) : "";
+    if (err.status === 409) return msg + ". Showing the latest state.";
+    if (err.status) return msg + ".";
+    return "Can't reach prq. Check that the server is running.";
+  }
+
+  $("pick-next").addEventListener("click", pickNext);
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && state.menu) { e.preventDefault(); closeMenu(); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+    var t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (state.menu) return;
+    if (e.key === "p" || e.key === "P") { e.preventDefault(); pickNext(); }
+  });
+
+  // ---------- toast and connection ----------
+
+  var toastTimer = null;
+  var offline = false;
+
+  function toast(msg, sticky) {
+    var t = $("toast");
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    if (!sticky) toastTimer = setTimeout(function () { t.hidden = true; }, 4500);
+  }
+
+  function showOffline(err) {
+    offline = true;
+    toast(err && err.status ? err.message : "Can't reach prq. Retrying every 10 seconds.", true);
+  }
+
+  function clearOffline() {
+    if (!offline) return;
+    offline = false;
+    $("toast").hidden = true;
+  }
+
+  // ---------- polling ----------
+
+  var timer = null;
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      if (document.hidden) return; // resumes on visibilitychange
+      refresh().then(schedule);
+    }, POLL_MS);
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) refresh().then(schedule);
+  });
+
+  state.project = readProject();
+  $("greeting").textContent = greeting();
+  refresh().then(schedule);
+})();

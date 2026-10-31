@@ -1,0 +1,355 @@
+# prq API
+
+prq tracks the pull requests waiting for my review. It runs on this machine only.
+
+- Base URL: `http://127.0.0.1:7777`
+- No auth.
+- Requests and responses are JSON (`Content-Type: application/json`).
+- Timestamps are RFC 3339 in UTC, e.g. `2026-10-31T09:30:00Z`.
+- Errors come back as `{"error": "message"}` with status 400 (bad input), 404 (not found) or 409 (conflict, such as a duplicate link or a move the state machine forbids).
+- This file is also served at `GET /api/docs`.
+
+## Model
+
+### PR
+
+```json
+{
+  "id": 12,
+  "link": "https://github.com/acme/api/pull/481",
+  "repo": "acme/api",
+  "number": 481,
+  "title": "Add rate limiter to ingest",
+  "requester": "priya",
+  "project": "costwise",
+  "tags": ["backend", "hotfix"],
+  "priority": 1,
+  "status": "queued",
+  "created_at": "2026-10-31T09:30:00Z",
+  "updated_at": "2026-10-31T09:30:00Z",
+  "picked_at": null,
+  "closed_at": null
+}
+```
+
+| Field | Notes |
+|---|---|
+| `link` | Required. Unique across all PRs. |
+| `repo`, `number` | Parsed from GitHub, GitLab and Bitbucket links. Send them yourself to override, or for other hosts. `number` may be `null`. |
+| `title`, `requester` | Free text. Default `""`. |
+| `project` | Project name or `null`. Created on first use. |
+| `tags` | Tag names. Created on first use. |
+| `priority` | Integer: `0` urgent, `1` high, `2` normal (default), `3` low. |
+| `status` | `queued`, `reviewing`, `waiting_on_author`, `done`, `dropped`. |
+| `picked_at` | First time the PR moved to `reviewing`. Set once. |
+| `closed_at` | Time the PR moved to `done` or `dropped`. Cleared on `reopen`. |
+
+Project and tag names are case-insensitive: `Costwise` and `costwise` are the same project. The name keeps the casing of first use.
+
+### States
+
+```
+queued ──pick──▶ reviewing ──comment──▶ waiting_on_author
+                     ▲                          │
+                     └─────────resume───────────┘
+
+reviewing | waiting_on_author ──done──▶ done
+queued | reviewing | waiting_on_author ──drop──▶ dropped
+done | dropped ──reopen──▶ queued
+```
+
+- `queued`: waiting for me.
+- `reviewing`: I am reviewing it now.
+- `waiting_on_author`: I left comments; the author has to act.
+- `done`: approved or merged. Counts toward throughput.
+- `dropped`: closed without a review (abandoned, reassigned). Kept out of throughput.
+
+Any other move returns 409.
+
+The queue order is `priority` ascending, then `created_at` ascending.
+
+### Project
+
+```json
+{ "id": 3, "name": "costwise", "type": "client", "created_at": "...", "open_count": 4 }
+```
+
+`type` is one of `internal`, `client`, `personal`, `experimental`. Default `client`. `open_count` counts PRs in `queued`, `reviewing` or `waiting_on_author`.
+
+### Tag
+
+```json
+{ "id": 7, "name": "hotfix", "description": "", "created_at": "..." }
+```
+
+### Event
+
+Every write to a PR records one or more events. They form the audit log used for analysis.
+
+```json
+{
+  "id": 88,
+  "pr_id": 12,
+  "type": "picked",
+  "from_status": "queued",
+  "to_status": "reviewing",
+  "data": {},
+  "note": "",
+  "created_at": "2026-10-31T11:02:00Z"
+}
+```
+
+| `type` | When | `data` |
+|---|---|---|
+| `added` | PR created | the full PR as created |
+| `picked` | `pick` | `{}` |
+| `commented` | `comment` | `{}` |
+| `resumed` | `resume` | `{}` |
+| `done` | `done` | `{}` |
+| `dropped` | `drop` | `{}` |
+| `reopened` | `reopen` | `{}` |
+| `priority_changed` | priority changed by `PATCH` | `{"from": 2, "to": 0}` |
+| `updated` | any other field changed by `PATCH` | `{"<field>": {"from": ..., "to": ...}}` |
+
+`from_status` and `to_status` are set on state moves and `null` otherwise. `note` holds the optional `note` sent with the request.
+
+## Endpoints
+
+### PRs
+
+#### `POST /api/prs` - add a PR to the queue
+
+```bash
+curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
+  "link": "https://github.com/acme/api/pull/481",
+  "title": "Add rate limiter to ingest",
+  "requester": "priya",
+  "project": "costwise",
+  "project_type": "client",
+  "tags": ["backend", "hotfix"],
+  "priority": 1,
+  "note": "asked on Slack"
+}'
+```
+
+Only `link` is required. `project_type` applies only when this call creates the project. Returns `201` with the PR. If the link already exists, returns `409` with `{"error": "...", "pr": <existing PR>}`.
+
+#### `GET /api/prs` - list PRs
+
+Query parameters, all optional:
+
+| Param | Example | Meaning |
+|---|---|---|
+| `status` | `queued,reviewing` | Comma-separated statuses. Default: all. |
+| `project` | `costwise` | Project name. |
+| `tag` | `hotfix` | Tag name. |
+| `closed_since` | `2026-10-27T00:00:00Z` | Only PRs with `closed_at` at or after this time. |
+
+Returns `{"prs": [...]}` in queue order (`priority`, then `created_at`).
+
+#### `GET /api/prs/{id}`
+
+Returns the PR, or 404.
+
+#### `PATCH /api/prs/{id}` - edit fields
+
+Send only the fields to change: `link`, `repo`, `number`, `title`, `requester`, `project` (`null` or `""` clears it), `project_type`, `tags` (replaces the whole list), `priority`, `note`. Status cannot be changed here; use the state endpoints.
+
+```bash
+curl -s -X PATCH localhost:7777/api/prs/12 -H 'Content-Type: application/json' -d '{"priority": 0}'
+```
+
+Returns the updated PR.
+
+#### `DELETE /api/prs/{id}`
+
+Removes a PR added by mistake, along with its events. Returns `204`. Use `drop` for real PRs you won't review, so the history stays.
+
+#### `POST /api/prs/{id}/{action}` - move a PR
+
+`action` is one of `pick`, `comment`, `resume`, `done`, `drop`, `reopen`. The body is optional: `{"note": "..."}`.
+
+```bash
+curl -s -X POST localhost:7777/api/prs/12/pick
+curl -s -X POST localhost:7777/api/prs/12/comment -H 'Content-Type: application/json' -d '{"note": "3 blocking comments"}'
+```
+
+Returns the updated PR, or 409 if the move is not allowed from the current status.
+
+#### `POST /api/prs/pick-next`
+
+Picks the PR at the head of the queue. Optional `?project=name` limits it to one project. Returns the picked PR, or 404 if the queue is empty.
+
+### Projects and tags
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/projects` | | `{"projects": [...]}` sorted by name |
+| `POST /api/projects` | `{"name", "type"}` | `201` project; `409` if the name exists |
+| `PATCH /api/projects/{id}` | `{"name"?, "type"?}` | project |
+| `GET /api/tags` | | `{"tags": [...]}` sorted by name |
+| `POST /api/tags` | `{"name", "description"}` | `201` tag; `409` if the name exists |
+| `PATCH /api/tags/{id}` | `{"name"?, "description"?}` | tag |
+
+### Events
+
+#### `GET /api/events`
+
+| Param | Meaning |
+|---|---|
+| `pr_id` | One PR. |
+| `type` | Comma-separated event types. |
+| `since`, `until` | RFC 3339 bounds on `created_at`. |
+| `limit` | Default 500, max 5000. |
+
+Returns `{"events": [...]}`, newest first.
+
+### Summary
+
+#### `GET /api/summary`
+
+The numbers behind the dashboard header. Optional `?project=name`.
+
+```json
+{
+  "queued": 4,
+  "reviewing": 1,
+  "waiting_on_author": 2,
+  "done_this_week": 7,
+  "week_start": "2026-10-26T18:30:00Z",
+  "median_wait_seconds": 18000,
+  "median_review_seconds": 5400
+}
+```
+
+- The week starts Monday 00:00 in the server's local time zone.
+- `median_wait_seconds`: median of `picked_at - created_at` over PRs picked in the last 30 days. `null` if there are none.
+- `median_review_seconds`: median of `closed_at - picked_at` over PRs done in the last 30 days. `null` if there are none.
+
+### Read-only SQL
+
+#### `POST /api/query`
+
+Runs one SQL statement on a read-only connection and returns at most 5000 rows. Writes fail with 400.
+
+```bash
+curl -s -X POST localhost:7777/api/query -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT status, count(*) AS n FROM prs GROUP BY status"}'
+```
+
+```json
+{ "columns": ["status", "n"], "rows": [["queued", 4], ["done", 31]] }
+```
+
+You can also open the database with the `sqlite3` CLI:
+
+```bash
+sqlite3 -readonly ~/.prq/prq.db
+```
+
+Write through the HTTP API, not the file, so every change lands in the audit log.
+
+### Other
+
+- `GET /api/health` returns `{"ok": true}`.
+- `GET /api/docs` returns this file as `text/markdown`.
+
+## Schema
+
+```sql
+CREATE TABLE projects (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  type       TEXT NOT NULL DEFAULT 'client'
+             CHECK (type IN ('internal','client','personal','experimental')),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE tags (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  description TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE prs (
+  id         INTEGER PRIMARY KEY,
+  link       TEXT NOT NULL UNIQUE,
+  repo       TEXT NOT NULL DEFAULT '',
+  number     INTEGER,
+  title      TEXT NOT NULL DEFAULT '',
+  requester  TEXT NOT NULL DEFAULT '',
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  priority   INTEGER NOT NULL DEFAULT 2 CHECK (priority BETWEEN 0 AND 3),
+  status     TEXT NOT NULL DEFAULT 'queued'
+             CHECK (status IN ('queued','reviewing','waiting_on_author','done','dropped')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  picked_at  TEXT,
+  closed_at  TEXT
+);
+
+CREATE TABLE pr_tags (
+  pr_id  INTEGER NOT NULL REFERENCES prs(id) ON DELETE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (pr_id, tag_id)
+);
+
+CREATE TABLE events (
+  id          INTEGER PRIMARY KEY,
+  pr_id       INTEGER NOT NULL REFERENCES prs(id) ON DELETE CASCADE,
+  type        TEXT NOT NULL,
+  from_status TEXT,
+  to_status   TEXT,
+  data        TEXT NOT NULL DEFAULT '{}',  -- JSON
+  note        TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL
+);
+```
+
+Timestamps are stored as RFC 3339 UTC text, so SQLite's `unixepoch()` and `julianday()` work on them directly.
+
+## Sample queries
+
+Time each PR waited before I picked it, in hours:
+
+```sql
+SELECT id, title, round((unixepoch(picked_at) - unixepoch(created_at)) / 3600.0, 1) AS wait_h
+FROM prs WHERE picked_at IS NOT NULL ORDER BY wait_h DESC;
+```
+
+Review rounds per PR (one round per `commented` event, plus the final pass):
+
+```sql
+SELECT p.id, p.title, count(e.id) + 1 AS rounds
+FROM prs p LEFT JOIN events e ON e.pr_id = p.id AND e.type = 'commented'
+WHERE p.status = 'done' GROUP BY p.id ORDER BY rounds DESC;
+```
+
+PRs done per week:
+
+```sql
+SELECT strftime('%Y-W%W', closed_at) AS week, count(*) AS done
+FROM prs WHERE status = 'done' GROUP BY week ORDER BY week;
+```
+
+Time spent waiting on authors, per PR (each `commented` paired with the next `resumed` or close):
+
+```sql
+SELECT c.pr_id,
+       sum(unixepoch(coalesce(
+         (SELECT min(n.created_at) FROM events n
+          WHERE n.pr_id = c.pr_id AND n.created_at > c.created_at
+            AND n.type IN ('resumed','done','dropped')),
+         strftime('%Y-%m-%dT%H:%M:%SZ','now'))) - unixepoch(c.created_at)) / 3600.0 AS waiting_h
+FROM events c WHERE c.type = 'commented' GROUP BY c.pr_id;
+```
+
+Open load by project:
+
+```sql
+SELECT coalesce(pj.name, '(none)') AS project, p.status, count(*) AS n
+FROM prs p LEFT JOIN projects pj ON pj.id = p.project_id
+WHERE p.status IN ('queued','reviewing','waiting_on_author')
+GROUP BY project, p.status;
+```
