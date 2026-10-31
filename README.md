@@ -59,7 +59,13 @@ The queue sorts by priority (0 urgent to 3 low), then oldest first.
 
 ## Using it from an agent
 
-A Claude Code skill at `~/.claude/skills/prq/SKILL.md` teaches every session on this machine to use the API. It lives outside this repo; update it there when the API changes. Ask in plain words: "add https://github.com/acme/api/pull/481 to my queue, high priority, project costwise". For other agents, point them at `docs/API.md`, or at `http://127.0.0.1:7777/api/docs` while the server runs. It lists every endpoint, the schema and sample SQL.
+The repo ships a Claude Code skill at `skill/prq/SKILL.md`, linked into user skills so every session on this machine can use the API. Set up the link once:
+
+```bash
+ln -s "$PWD/skill/prq" ~/.claude/skills/prq
+```
+
+Edit the skill here; the link means sessions pick up changes. Ask in plain words: "add https://github.com/acme/api/pull/481 to my queue, high priority, project costwise". For other agents, point them at `docs/API.md`, or at `http://127.0.0.1:7777/api/docs` while the server runs. It lists every endpoint, the schema and sample SQL.
 
 A prompt that works:
 
@@ -89,6 +95,7 @@ web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
 launchd/           plist template used by make install
 scripts/seed.sh    sample data
+skill/prq/         Claude Code skill that teaches agents the API
 ```
 
 ## Tests
