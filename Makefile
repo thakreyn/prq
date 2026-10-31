@@ -4,14 +4,16 @@ PLIST     := $(HOME)/Library/LaunchAgents/com.prq.plist
 LABEL     := com.prq
 DOMAIN    := gui/$(shell id -u)
 ADDR      ?= 127.0.0.1:7777
+DEV_ADDR  ?= 127.0.0.1:7778
 
-.PHONY: build run test install uninstall logs seed
+.PHONY: build run test install uninstall logs seed clean-dev
 
 build:
 	CGO_ENABLED=0 go build -o $(BIN) .
 
+# Dev server: own port and ./dev.db, never touches ~/.prq.
 run:
-	go run . -addr $(ADDR) -db ./dev.db
+	go run . -addr $(DEV_ADDR) -db ./dev.db
 
 test:
 	go test ./...
@@ -32,5 +34,10 @@ uninstall:
 logs:
 	tail -f $(HOME)/.prq/prq.log
 
+# Seeds the dev server only.
 seed:
-	./scripts/seed.sh http://$(ADDR)
+	./scripts/seed.sh http://$(DEV_ADDR)
+
+# Deletes the dev database. Stop make run first.
+clean-dev:
+	rm -f dev.db dev.db-wal dev.db-shm

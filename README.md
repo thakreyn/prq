@@ -12,11 +12,12 @@ Nothing leaves the machine. There is no auth, no remote and no call to GitHub.
 
 ```bash
 make build        # builds ./bin/prq
-make run          # runs in the foreground against ./dev.db on :7777
-make seed         # in another terminal: fills the running server with sample PRs
+make run          # dev server on :7778 against ./dev.db
+make seed         # in another terminal: fills the dev server with sample PRs
+make clean-dev    # stop make run first; deletes ./dev.db
 ```
 
-Open http://127.0.0.1:7777.
+Open http://127.0.0.1:7778. The dev server uses its own port and database, so `make run`, `make seed` and `make clean-dev` never touch the real queue in `~/.prq`.
 
 Flags:
 
@@ -58,7 +59,13 @@ The queue sorts by priority (0 urgent to 3 low), then oldest first.
 
 ## Using it from an agent
 
-Point the agent at `docs/API.md`, or at `http://127.0.0.1:7777/api/docs` while the server runs. It lists every endpoint, the schema and sample SQL.
+The repo ships a Claude Code skill at `skill/prq/SKILL.md`. Link it into your user skills once, and every session can manage the queue:
+
+```bash
+ln -s "$PWD/skill/prq" ~/.claude/skills/prq
+```
+
+Then ask in plain words: "add https://github.com/acme/api/pull/481 to my queue, high priority, project costwise". For other agents, point them at `docs/API.md`, or at `http://127.0.0.1:7777/api/docs` while the server runs. It lists every endpoint, the schema and sample SQL.
 
 A prompt that works:
 
@@ -88,6 +95,7 @@ web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
 launchd/           plist template used by make install
 scripts/seed.sh    sample data
+skill/prq/         Claude Code skill that teaches agents the API
 ```
 
 ## Tests
