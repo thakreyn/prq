@@ -44,6 +44,14 @@ curl -s localhost:7777/api/health     # {"ok":true}
 make logs                             # tails ~/.prq/prq.log
 ```
 
+Or install just the binary with Go:
+
+```bash
+go install github.com/thakreyn/prq@latest
+```
+
+This puts `prq` in `$(go env GOBIN)` (default `~/go/bin`) and does not set up launchd.
+
 Run `make install` again after you change the code; it reloads the service. `make uninstall` stops prq and removes the binary and plist but keeps your data in `~/.prq`.
 
 To run it in the foreground instead:
@@ -137,3 +145,7 @@ scripts/           sample data, sandbox, screenshots and checks
 skill/prq/         Claude Code skill that teaches agents the API
 .claude/skills/    skills for agents working on prq: verify, see-ui
 ```
+
+## License
+
+[MIT](LICENSE)

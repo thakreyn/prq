@@ -1,4 +1,4 @@
-module prq
+module github.com/thakreyn/prq
 
 go 1.26.3
 

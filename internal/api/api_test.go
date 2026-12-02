@@ -14,7 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"prq/internal/store"
+	"github.com/thakreyn/prq/internal/store"
 )
 
 type env struct {

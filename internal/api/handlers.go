@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"prq/internal/store"
+	"github.com/thakreyn/prq/internal/store"
 )
 
 func (s *server) createPR(w http.ResponseWriter, r *http.Request) {
