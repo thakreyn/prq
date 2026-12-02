@@ -112,13 +112,28 @@ make clean-dev    # stop make run first; deletes ./dev.db
 
 The dev server has its own port and database, so these commands never touch the queue in `~/.prq`.
 
+### Checks and screenshots
+
+These need Docker and Chrome.
+
+```bash
+make verify       # gofmt, go vet, go test, build, then a smoke test in a Docker sandbox
+make shots        # dashboard screenshots, light and dark, in .shots/
+```
+
+`scripts/sandbox.sh` starts a throwaway prq in Docker, built from the working tree, with its database in memory. Agents use it through the `verify` and `see-ui` skills in `.claude/skills/`, and check features against `docs/feature-map.md`.
+
+### Layout
+
 ```
 main.go            flags and server start
 internal/store/    SQLite, the state machine and the event log
 internal/api/      HTTP handlers
 web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
+docs/feature-map.md every feature and how to check it
 launchd/           plist template used by make install
-scripts/seed.sh    sample data
+scripts/           sample data, sandbox, screenshots and checks
 skill/prq/         Claude Code skill that teaches agents the API
+.claude/skills/    skills for agents working on prq: verify, see-ui
 ```

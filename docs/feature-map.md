@@ -1,0 +1,17 @@
+# Feature map
+
+One row per feature. Agents use it as a checklist in the `verify` skill, against a sandbox (`scripts/sandbox.sh up --seed`), never port 7777. Add a row when you add a feature.
+
+| Feature | How to check | Expected result | Test |
+|---|---|---|---|
+| Add a PR | `POST /api/prs` with a GitHub, GitLab or Bitbucket link | `201`, with `repo` and `number` read from the link | `TestCreateParsesLinks` |
+| Duplicate link | Add the same link twice | `409`, with the existing PR | `TestCreateValidationAndDuplicate`, smoke |
+| Projects and tags | Add PRs with project `Costwise` and `costwise` | One project; names ignore case | `TestCreateProjectsAndTagsCaseInsensitive` |
+| Moves | `POST /api/prs/{id}/{action}` for each arrow in the README diagram | Allowed moves return the PR, others `409` | `TestStateMachineAllowedMoves`, `TestStateMachineForbiddenMoves` |
+| Queue order and pick next | `POST /api/prs/pick-next`, with and without `?project=` | Takes the highest priority, then oldest. `404` when empty | `TestQueueOrderAndPickNext`, smoke |
+| Edit and delete | `PATCH` and `DELETE /api/prs/{id}` | Only sent fields change. Delete returns `204` and removes the events | `TestPatch`, `TestDelete` |
+| Audit log | `GET /api/events` after a write | One event per write, with its note | `TestStateMachineAllowedMoves` |
+| Summary | `GET /api/summary` | Lane counts, done this week, median wait and review time | `TestSummary`, `TestWeekStartIsMondayLocal` |
+| Read-only SQL | `POST /api/query` with a `SELECT`, then a `DELETE` | Rows for the `SELECT`. `400` for the `DELETE`, and nothing removed | `TestQueryIsReadOnly`, `TestQueryRowCap`, smoke |
+| Dashboard | `make shots` | All four lanes and the header stats match `GET /api/summary`, in both themes | smoke (page loads), `see-ui` |
+| Dashboard actions | Click Pick next (or press `P`), card buttons, the priority label and `...` | Cards move lanes or priority; the page refreshes within 10 s | manual (`claude-in-chrome`) |
