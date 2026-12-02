@@ -244,10 +244,12 @@ curl -s 'localhost:7777/api/analytics?range=30d&project=costwise'
   "range": "30d", "days": 30, "bucket": "day",
   "from": "2026-11-03T00:00:00Z", "to": "2026-12-02T18:00:00Z",
   "project": "costwise",
-  "reviewed": 21, "reviewed_prev": 17, "dropped": 2,
+  "reviewed": 21, "reviewed_all": 33, "reviewed_prev": 17, "dropped": 2,
   "median_wait_seconds": 115200, "median_wait_prev_seconds": 90000,
   "median_review_seconds": 7200, "median_author_seconds": 0,
   "median_turnaround_seconds": 180000,
+  "median_pr": { "id": 31, "title": "Paginate invoice export", "wait_seconds": 151200,
+                 "review_seconds": 5400, "author_seconds": 23400, "turnaround_seconds": 180000 },
   "buckets": [{ "start": "2026-11-03T00:00:00Z", "count": 1 }],
   "by_priority": [{ "priority": 0, "count": 2, "median_wait_seconds": 3600, "median_turnaround_seconds": 20000 }],
   "by_project": [{ "project": "costwise", "count": 12, "median_turnaround_seconds": 150000 }],
@@ -279,11 +281,13 @@ Per PR, from the event log. Only the PR's latest lifecycle counts: it starts at 
 - `review_seconds`: total time in `reviewing` (from `picked` or `resumed` to `commented`, `done` or `dropped`).
 - `author_seconds`: total time in `waiting_on_author` (from `commented` to `resumed`, `done` or `dropped`).
 - `rounds`: number of review stretches, so 1 plus the number of `resumed`. 0 if never picked.
-- `turnaround_seconds`: `closed_at` minus the start.
+- `turnaround_seconds`: the closing `done` or `dropped` event minus the start (`closed_at` if there is no such event). For a `done` PR it equals wait + review + author time.
 - `timeline`: the lifecycle's state events in order, starting with `added` or `reopened`.
 
 Totals:
 
+- `reviewed_all`: `done` PRs in the window ignoring the `project` filter, including PRs with no project. The page's "All" tab shows it.
+- `median_pr`: the window's `done` PR with the median turnaround (the lower of the two middle ones when the count is even), with its phases. They add up to its `turnaround_seconds`, which the separate medians do not. `null` when there are no `done` PRs.
 - All medians are over the window's `done` PRs and are `null` when there are none. `median_author_seconds` includes PRs with no author time (0). `median_wait_prev_seconds` is over the previous period's `done` PRs.
 - `by_priority`: always P0 to P3. `by_project`: PRs without a project are grouped under `""`. `by_project` and `by_requester` are sorted by count, then name. `avg_rounds` is rounded to 2 decimals.
 - `projects`: `done` count per project in the window, ignoring the `project` filter, most first. For the page's tabs; PRs without a project are left out.

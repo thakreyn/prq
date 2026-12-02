@@ -20,6 +20,7 @@ type Analytics struct {
 	To                      string            `json:"to"`
 	Project                 string            `json:"project"`
 	Reviewed                int               `json:"reviewed"`
+	ReviewedAll             int               `json:"reviewed_all"`
 	ReviewedPrev            int               `json:"reviewed_prev"`
 	Dropped                 int               `json:"dropped"`
 	MedianWaitSeconds       *int64            `json:"median_wait_seconds"`
@@ -27,12 +28,25 @@ type Analytics struct {
 	MedianReviewSeconds     *int64            `json:"median_review_seconds"`
 	MedianAuthorSeconds     *int64            `json:"median_author_seconds"`
 	MedianTurnaroundSeconds *int64            `json:"median_turnaround_seconds"`
+	MedianPR                *MedianPR         `json:"median_pr"`
 	Buckets                 []Bucket          `json:"buckets"`
 	ByPriority              []PriorityStats   `json:"by_priority"`
 	ByProject               []ProjectStats    `json:"by_project"`
 	ByRequester             []RequesterStats  `json:"by_requester"`
 	Projects                []ProjectReviewed `json:"projects"`
 	PRs                     []*ClosedPR       `json:"prs"`
+}
+
+// MedianPR is the done PR with the median turnaround (the lower middle one
+// when there is an even number), split into its phases. Unlike the separate
+// medians, its phases add up to its turnaround.
+type MedianPR struct {
+	ID                int64  `json:"id"`
+	Title             string `json:"title"`
+	WaitSeconds       int64  `json:"wait_seconds"`
+	ReviewSeconds     int64  `json:"review_seconds"`
+	AuthorSeconds     int64  `json:"author_seconds"`
+	TurnaroundSeconds int64  `json:"turnaround_seconds"`
 }
 
 type Bucket struct {
@@ -158,6 +172,7 @@ func (s *Store) Analytics(rng, project string) (*Analytics, error) {
 	}
 
 	var waits, waitsPrev, reviews, authors, turns []int64
+	var done []*ClosedPR
 	prio := make([]struct{ waits, turns []int64 }, 4)
 	byProject := map[string][]int64{}
 	type req struct{ count, rounds int }
@@ -165,8 +180,11 @@ func (s *Store) Analytics(rng, project string) (*Analytics, error) {
 	reviewed := map[string]int{}
 	for _, p := range prs {
 		inWindow := !p.closed.Before(from)
-		if inWindow && p.Status == "done" && p.Project != nil {
-			reviewed[*p.Project]++
+		if inWindow && p.Status == "done" {
+			a.ReviewedAll++
+			if p.Project != nil {
+				reviewed[*p.Project]++
+			}
 		}
 		if project != "" && (p.Project == nil || !strings.EqualFold(*p.Project, project)) {
 			continue
@@ -186,6 +204,7 @@ func (s *Store) Analytics(rng, project string) (*Analytics, error) {
 			continue
 		}
 		a.Reviewed++
+		done = append(done, p)
 		if p.WaitSeconds != nil {
 			waits = append(waits, *p.WaitSeconds)
 			prio[p.Priority].waits = append(prio[p.Priority].waits, *p.WaitSeconds)
@@ -217,6 +236,15 @@ func (s *Store) Analytics(rng, project string) (*Analytics, error) {
 	a.MedianReviewSeconds = median(reviews)
 	a.MedianAuthorSeconds = median(authors)
 	a.MedianTurnaroundSeconds = median(turns)
+	if len(done) > 0 {
+		sort.SliceStable(done, func(i, j int) bool { return done[i].TurnaroundSeconds < done[j].TurnaroundSeconds })
+		m := done[(len(done)-1)/2]
+		a.MedianPR = &MedianPR{ID: m.ID, Title: m.Title, ReviewSeconds: m.ReviewSeconds,
+			AuthorSeconds: m.AuthorSeconds, TurnaroundSeconds: m.TurnaroundSeconds}
+		if m.WaitSeconds != nil {
+			a.MedianPR.WaitSeconds = *m.WaitSeconds
+		}
+	}
 	for i, ps := range prio {
 		a.ByPriority = append(a.ByPriority, PriorityStats{
 			Priority: i, Count: len(ps.turns),
@@ -316,7 +344,13 @@ func (p *ClosedPR) lifecycle(evs []Step) {
 	}
 	p.Timeline = append([]Step{start}, evs...)
 	startT := parseTS(start.At)
-	p.TurnaroundSeconds = int64(p.closed.Sub(startT).Seconds())
+	// End at the closing event when there is one, so that wait, review and
+	// author time add up to the turnaround; fall back to closed_at.
+	end := p.closed
+	if n := len(evs); n > 0 && (evs[n-1].Type == "done" || evs[n-1].Type == "dropped") {
+		end = parseTS(evs[n-1].At)
+	}
+	p.TurnaroundSeconds = int64(end.Sub(startT).Seconds())
 
 	state := "queued"
 	since := startT

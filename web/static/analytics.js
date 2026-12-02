@@ -44,6 +44,15 @@
   }
 
   // Duration in seconds: 40m, 2.5h, 30h, 3.2d. "–" when unknown.
+  // An http(s) URL for a stored PR link: links saved without a scheme get
+  // https://, and any other scheme (javascript:, data:) gets no link.
+  function safeHref(link) {
+    if (!link) return null;
+    if (/^https?:\/\//i.test(link)) return link;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(link)) return null;
+    return "https://" + link.replace(/^\/+/, "");
+  }
+
   function fmt(sec) {
     if (sec == null || isNaN(sec)) return "–";
     var m = Math.round(sec / 60);
@@ -91,7 +100,8 @@
 
   function hashParam(name) {
     var m = new RegExp("(?:^|[#&])" + name + "=([^&]*)").exec(location.hash);
-    return m ? decodeURIComponent(m[1]) : null;
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch (e) { return null; } // malformed %-escape
   }
 
   function stored(key) {
@@ -205,14 +215,13 @@
         " – " + dayLabel(to) + " " + to.getFullYear();
     }
 
-    renderTabs(d ? d.projects || [] : []);
+    renderTabs(d ? d.projects || [] : [], d ? d.reviewed_all : 0);
   }
 
-  function renderTabs(projects) {
+  function renderTabs(projects, all) {
     var current = state.project;
     var named = projects.filter(function (p) { return p.project; });
-    var total = projects.reduce(function (a, p) { return a + (p.reviewed || 0); }, 0);
-    var items = [{ name: "", label: "All", n: total }].concat(named.map(function (p) {
+    var items = [{ name: "", label: "All", n: all || 0 }].concat(named.map(function (p) {
       return { name: p.project, label: p.project, n: p.reviewed };
     }));
     if (current && !named.some(function (p) { return p.project.toLowerCase() === current.toLowerCase(); })) {
@@ -312,11 +321,14 @@
     ]);
   }
 
+  // The time of one real PR, the one with the median turnaround, so the
+  // phases add up to its turnaround.
   function splitCard(d) {
+    var m = d.median_pr;
     var parts = [
-      ["Queued, before you picked it", d.median_wait_seconds || 0, "var(--s3)", d.median_wait_seconds],
-      ["Reviewing", d.median_review_seconds || 0, "var(--s1)", d.median_review_seconds],
-      ["Waiting on author", d.median_author_seconds || 0, "var(--s2)", d.median_author_seconds]
+      ["Queued, before you picked it", m ? m.wait_seconds : 0, "var(--s3)", m ? m.wait_seconds : null],
+      ["Reviewing", m ? m.review_seconds : 0, "var(--s1)", m ? m.review_seconds : null],
+      ["Waiting on author", m ? m.author_seconds : 0, "var(--s2)", m ? m.author_seconds : null]
     ];
     var sum = parts.reduce(function (a, p) { return a + p[1]; }, 0);
     var share = function (v) { return sum ? Math.round((v / sum) * 100) : 0; };
@@ -343,11 +355,11 @@
     }));
 
     var note = d.reviewed
-      ? "A PR spends " + share(parts[0][1]) + "% of its life in your queue and " + share(parts[1][1]) + "% being reviewed."
+      ? "The median PR spent " + share(parts[0][1]) + "% of its life in your queue and " + share(parts[1][1]) + "% being reviewed."
       : "No reviews in this range.";
 
     return el("section", { class: "an-card narrow", "aria-labelledby": "h-split" }, [
-      el("div", { class: "an-card-head" }, [el("h2", { id: "h-split", text: "Where the time goes" }), el("span", { class: "mono", text: "median PR" })]),
+      el("div", { class: "an-card-head" }, [el("h2", { id: "h-split", text: "Where the time goes" }), el("span", { class: "mono", title: m ? m.title : null, text: "median PR" })]),
       bar,
       legend,
       el("p", { class: "an-note", text: note })
@@ -528,7 +540,8 @@
       var d = new Date(at);
       steps.appendChild(el("li", null, [el("time", { datetime: e.at, title: fullTime(d), text: dayLabel(d) }), what]));
     });
-    if (pr.link) steps.appendChild(el("li", null, [el("a", { href: pr.link, target: "_blank", rel: "noopener noreferrer", text: "open PR ↗" })]));
+    var href = safeHref(pr.link);
+    if (href) steps.appendChild(el("li", null, [el("a", { href: href, target: "_blank", rel: "noopener noreferrer", text: "open PR ↗" })]));
 
     return el("div", { class: "an-tl", id: id }, [evs.length > 1 ? bar : null, steps]);
   }

@@ -234,6 +234,10 @@ func TestAnalyticsProjectFilter(t *testing.T) {
 		t.Fatalf("alpha: %+v", a)
 	}
 	// projects ignores the filter: both projects, most reviewed first, no "".
+	// reviewed_all ignores the filter and, unlike projects, counts the PR with no project.
+	if a.ReviewedAll != 4 {
+		t.Fatalf("reviewed_all: %d", a.ReviewedAll)
+	}
 	if len(a.Projects) != 2 || a.Projects[0] != (store.ProjectReviewed{Project: "Alpha", Reviewed: 2}) ||
 		a.Projects[1] != (store.ProjectReviewed{Project: "beta", Reviewed: 1}) {
 		t.Fatalf("projects: %+v", a.Projects)
@@ -293,5 +297,32 @@ func TestAnalyticsBadRangeAndPage(t *testing.T) {
 	a := e.analytics("?range=90d")
 	if a.PRs == nil || a.ByProject == nil || a.ByRequester == nil || a.Projects == nil || len(a.ByPriority) != 4 {
 		t.Fatalf("empty lists must be []: %+v", a)
+	}
+}
+
+func TestAnalyticsMedianPR(t *testing.T) {
+	e := newEnv(t)
+	now := e.now
+	day := now.Add(-24 * time.Hour)
+	// Turnarounds 2h, 7h and 20h; the middle one has every phase.
+	e.lifecycle(day, nil, step{time.Hour, "pick"}, step{time.Hour, "done"})
+	mid := e.lifecycle(day.Add(time.Minute), map[string]any{"title": "middle"},
+		step{2 * time.Hour, "pick"}, step{time.Hour, "comment"}, step{3 * time.Hour, "resume"}, step{time.Hour, "done"})
+	e.lifecycle(day.Add(2*time.Minute), nil, step{18 * time.Hour, "pick"}, step{2 * time.Hour, "done"})
+	e.now = now
+
+	a := e.analytics("?range=7d")
+	m := a.MedianPR
+	if m == nil || m.ID != mid.ID || m.Title != "middle" {
+		t.Fatalf("median_pr: %+v", m)
+	}
+	if m.WaitSeconds != 7200 || m.ReviewSeconds != 7200 || m.AuthorSeconds != 10800 || m.TurnaroundSeconds != 7*3600 {
+		t.Fatalf("median_pr phases: %+v", m)
+	}
+	if m.WaitSeconds+m.ReviewSeconds+m.AuthorSeconds != m.TurnaroundSeconds || !eq(a.MedianTurnaroundSeconds, m.TurnaroundSeconds) {
+		t.Fatalf("phases do not add up: %+v vs median %v", m, a.MedianTurnaroundSeconds)
+	}
+	if a = e.analytics("?range=7d&project=nope"); a.MedianPR != nil {
+		t.Fatalf("median_pr with no reviews: %+v", a.MedianPR)
 	}
 }
