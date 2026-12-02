@@ -19,8 +19,14 @@ Review requests come from Slack, email, standups and @-mentions across several h
 - **Priority first, then age.** P0 (urgent) to P3 (low), oldest first within a priority.
 - **A dashboard with no forms.** Pick, comment, resume, finish or drop a PR in one click. Press `P` to pick the head of the queue.
 - **Built for agents.** Agents add and edit PRs through a small JSON API. The server serves its own reference at `/api/docs`, and the repo ships a Claude Code skill.
+- **Analytics.** Press `A` for a page of how reviews went over the last 7, 30 or 90 days: how many you reviewed, how long PRs waited, review rounds, and who asks most. The same numbers are at `GET /api/analytics`.
 - **Audit log and SQL.** Every write goes into an event log. Agents can run read-only SQL against the database to answer questions such as "what did I review last week?"
 - **One file, no cgo.** A pure-Go SQLite driver means `go build` gives you a static binary.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/analytics-dark.png">
+  <img alt="The prq analytics page for 30 days: headline numbers, PRs reviewed per day, where the time goes, breakdowns by priority, project and requester, and the reviewed PRs table." src="docs/images/analytics-light.png">
+</picture>
 
 ## Requirements
 

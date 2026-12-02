@@ -249,7 +249,7 @@
       [s.done_this_week, "done this week"]
     ];
     if (s.median_wait_seconds != null) parts.push([dur(s.median_wait_seconds), "median wait", true]);
-    var key = JSON.stringify(parts);
+    var key = JSON.stringify(parts) + state.project;
     var node = $("stats");
     if (node.dataset.key === key) return;
     node.dataset.key = key;
@@ -259,6 +259,15 @@
       if (p[2]) node.appendChild(el("span", null, [p[1] + " ", el("b", { text: String(p[0]) })]));
       else node.appendChild(el("span", null, [el("b", { text: String(p[0]) }), " " + p[1]]));
     });
+    var link = el("a", { class: "chart-link", href: analyticsHref(), "aria-label": "Analytics", title: "Analytics (A)" });
+    link.innerHTML = CHART_ICON;
+    node.appendChild(link);
+  }
+
+  var CHART_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13V9"/><path d="M8 13V3"/><path d="M13 13V6"/></svg>';
+
+  function analyticsHref() {
+    return "/analytics" + (state.project ? "#project=" + encodeURIComponent(state.project) : "");
   }
 
   function renderFilter(projects) {
@@ -558,6 +567,7 @@
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
     if (state.menu) return;
     if (e.key === "p" || e.key === "P") { e.preventDefault(); pickNext(); }
+    else if (e.key === "a" || e.key === "A") { e.preventDefault(); location.href = analyticsHref(); }
   });
 
   // ---------- toast and connection ----------

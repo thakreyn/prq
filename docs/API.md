@@ -226,6 +226,69 @@ The numbers behind the dashboard header. Optional `?project=name`.
 - `median_wait_seconds`: median of `picked_at - created_at` over PRs picked in the last 30 days. `null` if there are none.
 - `median_review_seconds`: median of `closed_at - picked_at` over PRs done in the last 30 days. `null` if there are none.
 
+### Analytics
+
+#### `GET /api/analytics`
+
+How the reviews closed in a window went: throughput, waits, review rounds and who asked. The dashboard page at `/analytics` (press `A` on the queue) shows the same numbers.
+
+- `range`: `7d`, `30d` or `90d`. Default `30d`. Anything else returns `400`.
+- `project`: optional project name, matched ignoring case. An unknown project returns zeros.
+
+```bash
+curl -s 'localhost:7777/api/analytics?range=30d&project=costwise'
+```
+
+```json
+{
+  "range": "30d", "days": 30, "bucket": "day",
+  "from": "2026-11-03T00:00:00Z", "to": "2026-12-02T18:00:00Z",
+  "project": "costwise",
+  "reviewed": 21, "reviewed_prev": 17, "dropped": 2,
+  "median_wait_seconds": 115200, "median_wait_prev_seconds": 90000,
+  "median_review_seconds": 7200, "median_author_seconds": 0,
+  "median_turnaround_seconds": 180000,
+  "buckets": [{ "start": "2026-11-03T00:00:00Z", "count": 1 }],
+  "by_priority": [{ "priority": 0, "count": 2, "median_wait_seconds": 3600, "median_turnaround_seconds": 20000 }],
+  "by_project": [{ "project": "costwise", "count": 12, "median_turnaround_seconds": 150000 }],
+  "by_requester": [{ "requester": "lena", "count": 5, "avg_rounds": 1.4 }],
+  "projects": [{ "project": "costwise", "reviewed": 12 }, { "project": "platform", "reviewed": 5 }],
+  "prs": [{
+    "id": 10, "link": "https://github.com/acme/api/pull/470", "repo": "acme/api", "number": 470,
+    "title": "Legacy auth cleanup", "project": "costwise", "priority": 2, "requester": "omar", "status": "done",
+    "created_at": "2026-11-30T09:00:00Z", "picked_at": "2026-11-30T10:00:00Z", "closed_at": "2026-11-30T10:30:00Z",
+    "wait_seconds": 3600, "review_seconds": 1800, "author_seconds": 0, "rounds": 1, "turnaround_seconds": 5400,
+    "timeline": [
+      { "type": "added", "at": "2026-11-30T09:00:00Z" },
+      { "type": "picked", "at": "2026-11-30T10:00:00Z" },
+      { "type": "done", "at": "2026-11-30T10:30:00Z" }
+    ]
+  }]
+}
+```
+
+Window:
+
+- `to` is now. `from` is local midnight (server time zone) of the oldest day, so `7d` is today and the 6 days before. The previous period is the same number of days just before `from`.
+- A PR is in the window when it is `done` or `dropped` and its `closed_at` is in it. `reviewed` counts `done` PRs, `dropped` counts `dropped` ones, and `reviewed_prev` counts `done` PRs in the previous period.
+- `buckets` count `done` PRs, oldest first: one per day for `7d` and `30d` (`bucket: "day"`), or 7-day spans counted back from today for `90d` (`bucket: "week"`; the oldest is shorter and starts at `from`).
+
+Per PR, from the event log. Only the PR's latest lifecycle counts: it starts at its last `reopened` event, or at `created_at` if it was never reopened.
+
+- `wait_seconds`: first `picked` after the start, minus the start. `null` if it was never picked (dropped from the queue). `picked_at` is that pick.
+- `review_seconds`: total time in `reviewing` (from `picked` or `resumed` to `commented`, `done` or `dropped`).
+- `author_seconds`: total time in `waiting_on_author` (from `commented` to `resumed`, `done` or `dropped`).
+- `rounds`: number of review stretches, so 1 plus the number of `resumed`. 0 if never picked.
+- `turnaround_seconds`: `closed_at` minus the start.
+- `timeline`: the lifecycle's state events in order, starting with `added` or `reopened`.
+
+Totals:
+
+- All medians are over the window's `done` PRs and are `null` when there are none. `median_author_seconds` includes PRs with no author time (0). `median_wait_prev_seconds` is over the previous period's `done` PRs.
+- `by_priority`: always P0 to P3. `by_project`: PRs without a project are grouped under `""`. `by_project` and `by_requester` are sorted by count, then name. `avg_rounds` is rounded to 2 decimals.
+- `projects`: `done` count per project in the window, ignoring the `project` filter, most first. For the page's tabs; PRs without a project are left out.
+- `prs`: the window's `done` and `dropped` PRs, newest `closed_at` first. `project` is `null` when the PR has none.
+
 ### Read-only SQL
 
 #### `POST /api/query`
@@ -253,6 +316,7 @@ Write through the HTTP API, not the file, so every change lands in the audit log
 
 - `GET /api/health` returns `{"ok": true}`.
 - `GET /api/docs` returns this file as `text/markdown`.
+- `GET /analytics` serves the analytics page; `GET /` serves the queue.
 
 ## Schema
 
