@@ -5,7 +5,7 @@ description: Run all prq checks and report the result. Use before each commit, a
 
 # Verify
 
-1. Run `make verify`. It runs gofmt, go vet, go test, build and a smoke test against a Docker sandbox, and stops at the first failure. If Docker is not running, ask the human to start it.
+1. Run `make verify`. It runs gofmt, go vet, go test, build and a smoke test against a sandbox, and stops at the first failure. On the human's own machine the sandbox is a Docker container; if Docker is not running, ask the human to start it. In a cloud session (`CLAUDE_CODE_REMOTE=true`) it is a local process and Docker is not needed.
 2. If a check fails, read only the failed output, repair the cause, and run `make verify` again.
 3. If the change affects the dashboard, use the `see-ui` skill too.
 4. Open `docs/feature-map.md`. For each feature the change touches, do its check against a sandbox.
@@ -15,7 +15,7 @@ description: Run all prq checks and report the result. Use before each commit, a
 
 ## Sandbox
 
-A prq server in Docker, built from the working tree, on a random port. Its database lives in memory, so `down` deletes it.
+A prq server built from the working tree, on a random port. In Docker mode its database lives in memory; in local mode (cloud sessions) it lives in a temp dir. Either way `down` deletes it. `scripts/sandbox.sh mode` prints which mode is active.
 
 ```bash
 scripts/sandbox.sh up --seed        # prints name=... and url=...; --seed adds sample PRs

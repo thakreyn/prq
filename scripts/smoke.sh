@@ -24,12 +24,20 @@ check "SQL endpoint rejects writes" 400 "$(code -X POST "$url/api/query" -d '{"s
 check "rows survive the write attempt" 11 "$(post /api/query '{"sql":"SELECT count(*) FROM prs"}' | jq '.rows[0][0]')"
 check "pick-next" 200 "$(code -X POST "$url/api/prs/pick-next")"
 
-# down must only remove labelled sandboxes: a container named like one but
-# without the label has to survive.
+# down must only remove sandboxes: something that merely has a similar name
+# has to survive.
 decoy="prq-sandbox-decoy-$$"
-docker run -d --rm --name "$decoy" --entrypoint sleep prq-sandbox 60 >/dev/null
-scripts/sandbox.sh down "$decoy"
-check "down leaves unlabelled containers alone" 1 "$(docker ps -q --filter "name=$decoy" | grep -c .)"
-docker rm -f "$decoy" >/dev/null 2>&1 || true
+if [ "$(scripts/sandbox.sh mode)" = local ]; then
+  sleep 60 &
+  decoy_pid=$!
+  scripts/sandbox.sh down "$decoy"
+  check "down leaves unrelated processes alone" 1 "$(kill -0 "$decoy_pid" 2>/dev/null && echo 1 || echo 0)"
+  kill "$decoy_pid" 2>/dev/null || true
+else
+  docker run -d --rm --name "$decoy" --entrypoint sleep prq-sandbox 60 >/dev/null
+  scripts/sandbox.sh down "$decoy"
+  check "down leaves unlabelled containers alone" 1 "$(docker ps -q --filter "name=$decoy" | grep -c .)"
+  docker rm -f "$decoy" >/dev/null 2>&1 || true
+fi
 
 [ "$fails" = 0 ] || { echo "$fails smoke check(s) failed"; exit 1; }

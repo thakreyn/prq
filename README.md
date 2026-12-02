@@ -122,14 +122,19 @@ The dev server has its own port and database, so these commands never touch the 
 
 ### Checks and screenshots
 
-These need Docker and Chrome.
+`make verify` needs Docker on your own machine; `make shots` also needs Chrome. In a Claude Code cloud session neither is needed for `make verify`, see below.
 
 ```bash
-make verify       # gofmt, go vet, go test, build, then a smoke test in a Docker sandbox
+make verify       # gofmt, go vet, go test, build, then a smoke test in a sandbox
 make shots        # dashboard screenshots, light and dark, in .shots/
 ```
 
-`scripts/sandbox.sh` starts a throwaway prq in Docker, built from the working tree, with its database in memory. Agents use it through the `verify` and `see-ui` skills in `.claude/skills/`, and check features against `docs/feature-map.md`.
+`scripts/sandbox.sh` starts a throwaway prq built from the working tree. It has two modes:
+
+- **docker** (default on your machine): a container with its database in memory, so it can never touch the real queue in `~/.prq`.
+- **local** (default when `CLAUDE_CODE_REMOTE=true`, as in Claude Code cloud sessions): a plain process on a random port with its database in a temp dir. A cloud session is already a throwaway machine with no live queue, so Docker adds nothing. Local mode needs `python3` and `curl`.
+
+Set `PRQ_SANDBOX=docker` or `PRQ_SANDBOX=local` to override the choice. Agents use it through the `verify` and `see-ui` skills in `.claude/skills/`, and check features against `docs/feature-map.md`.
 
 ### Layout
 
