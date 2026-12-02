@@ -26,8 +26,18 @@ fi
 if [ "${1:-}" = mode ]; then echo "$mode"; exit 0; fi
 
 if [ "$mode" = local ]; then
-  root="${TMPDIR:-/tmp}/prq-sandbox"
+  root="${TMPDIR:-/tmp}/prq-sandbox-$(id -u)"
   mkdir -p "$root"
+
+  # Names are always prq-sandbox-<digits>-<digits>; refuse anything else so a
+  # name can never glob or use .. to reach outside $root.
+  check_name() {
+    case "${1:-}" in
+      prq-sandbox-*[!0-9-]*|prq-sandbox-|"") echo "bad sandbox name: ${1:-}" >&2; exit 2 ;;
+      prq-sandbox-*) ;;
+      *) echo "bad sandbox name: $1" >&2; exit 2 ;;
+    esac
+  }
 
   # Read-only SQL against a sandbox database; stands in for sqlite3 in the container.
   dbsql() { # dbsql <db> <sql>
@@ -51,12 +61,19 @@ PY
       name="prq-sandbox-$(date +%s)-$$"
       dir="$root/$name"
       mkdir -p "$dir"
+      # A failed up must not leave a server or directory behind.
+      cleanup() { [ ! -f "$dir/pid" ] || kill "$(cat "$dir/pid")" 2>/dev/null || true; rm -rf "$dir"; }
+      trap cleanup ERR
       CGO_ENABLED=0 go build -o "$dir/prq" .
       port=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
       url="http://127.0.0.1:$port"
-      setsid nohup "$dir/prq" -addr "127.0.0.1:$port" -db "$dir/prq.db" >"$dir/log" 2>&1 &
+      launch=(nohup)
+      command -v setsid >/dev/null && launch=(setsid nohup)
+      "${launch[@]}" "$dir/prq" -addr "127.0.0.1:$port" -db "$dir/prq.db" >"$dir/log" 2>&1 &
       echo $! >"$dir/pid"
-      for _ in $(seq 1 50); do curl -sf "$url/api/health" >/dev/null && break; sleep 0.1; done
+      ok=""
+      for _ in $(seq 1 50); do curl -sf "$url/api/health" >/dev/null && { ok=1; break; }; sleep 0.1; done
+      if [ -z "$ok" ]; then echo "sandbox did not start:" >&2; tail -5 "$dir/log" >&2; cleanup; exit 1; fi
       if [ "${2:-}" = "--seed" ]; then
         ./scripts/seed.sh "$url" >/dev/null
         python3 -I - "$dir/prq.db" scripts/backdate.sql <<'PY'
@@ -66,18 +83,26 @@ con.executescript(open(sys.argv[2]).read())
 con.commit()
 PY
       fi
+      trap - ERR
       echo "name=$name"
       echo "url=$url"
       ;;
     sql)
+      check_name "$2"
       dbsql "$root/$2/prq.db" "$3"
       ;;
     down)
       # Only directories under $root that hold a pid file are sandboxes; a process
       # that is not recorded there is never signalled.
-      for dir in "$root"/${2:-*}; do
+      if [ $# -ge 2 ]; then check_name "$2"; fi
+      for dir in "$root"/${2:-prq-sandbox-*}; do
         [ -f "$dir/pid" ] || continue
-        kill "$(cat "$dir/pid")" 2>/dev/null || true
+        pid=$(cat "$dir/pid")
+        # Only signal the pid if it still belongs to this sandbox's binary.
+        if [ "$(ps -p "$pid" -o args= 2>/dev/null | cut -d' ' -f1)" = "$dir/prq" ]; then
+          kill "$pid" 2>/dev/null || true
+          for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+        fi
         rm -rf "$dir"
       done
       ;;

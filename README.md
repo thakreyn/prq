@@ -132,7 +132,7 @@ make shots        # dashboard screenshots, light and dark, in .shots/
 `scripts/sandbox.sh` starts a throwaway prq built from the working tree. It has two modes:
 
 - **docker** (default on your machine): a container with its database in memory, so it can never touch the real queue in `~/.prq`.
-- **local** (default when `CLAUDE_CODE_REMOTE=true`, as in Claude Code cloud sessions): a plain process on a random port with its database in a temp dir. A cloud session is already a throwaway machine with no live queue, so Docker adds nothing. Local mode needs `python3` and `curl`.
+- **local** (default when `CLAUDE_CODE_REMOTE=true`, as in Claude Code cloud sessions): a plain process on a random port with its database in a temp dir. A cloud session is already a throwaway machine with no live queue, so Docker adds nothing. Local mode needs Go, `python3` and `curl`.
 
 Set `PRQ_SANDBOX=docker` or `PRQ_SANDBOX=local` to override the choice. Agents use it through the `verify` and `see-ui` skills in `.claude/skills/`, and check features against `docs/feature-map.md`.
 
@@ -144,6 +144,7 @@ internal/store/    SQLite, the state machine and the event log
 internal/api/      HTTP handlers
 web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
+LICENSE            MIT license
 docs/feature-map.md every feature and how to check it
 launchd/           plist template used by make install
 scripts/           sample data, sandbox, screenshots and checks
