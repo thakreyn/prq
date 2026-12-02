@@ -112,13 +112,32 @@ make clean-dev    # stop make run first; deletes ./dev.db
 
 The dev server has its own port and database, so these commands never touch the queue in `~/.prq`.
 
+### Checks, screenshots and sandboxes
+
+These need Docker and, for screenshots, Chrome.
+
+```bash
+make verify       # gofmt, go vet, go test, build, then a smoke test in a sandbox
+make shots        # screenshots at desktop and phone width, light and dark, in .shots/
+make sandbox-up   # a throwaway server in Docker with sample data; prints its URL
+make sandbox-down # removes every sandbox
+```
+
+A sandbox builds prq from the working tree and runs it in a container on a random port on 127.0.0.1. Its database lives in memory inside the container, so removing the container deletes the data. `scripts/sandbox.sh` has more commands, such as `sql` to query a sandbox's database. Set `CHROME` if `make shots` cannot find your browser.
+
+Agents working on prq should use the `verify` and `see-ui` skills in `.claude/skills/`. `docs/feature-map.md` lists every feature and how to check it.
+
+### Layout
+
 ```
 main.go            flags and server start
 internal/store/    SQLite, the state machine and the event log
 internal/api/      HTTP handlers
 web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
+docs/feature-map.md every feature and how to check it
 launchd/           plist template used by make install
-scripts/seed.sh    sample data
+scripts/           sample data, sandbox, screenshots, smoke test, verify
 skill/prq/         Claude Code skill that teaches agents the API
+.claude/skills/    skills for agents working on prq: verify, see-ui
 ```

@@ -6,7 +6,7 @@ DOMAIN    := gui/$(shell id -u)
 ADDR      ?= 127.0.0.1:7777
 DEV_ADDR  ?= 127.0.0.1:7778
 
-.PHONY: build run test install uninstall logs seed clean-dev
+.PHONY: build run test install uninstall logs seed clean-dev verify shots sandbox-up sandbox-down
 
 build:
 	CGO_ENABLED=0 go build -o $(BIN) .
@@ -41,3 +41,19 @@ seed:
 # Deletes the dev database. Stop make run first.
 clean-dev:
 	rm -f dev.db dev.db-wal dev.db-shm
+
+# All checks: gofmt, vet, test, build, then a smoke test in a Docker sandbox.
+verify:
+	./scripts/verify.sh
+
+# Screenshots of the dashboard from a seeded sandbox, saved to .shots/.
+shots:
+	./scripts/shots.sh
+
+# Throwaway server in Docker with sample data. Prints its name and URL.
+sandbox-up:
+	./scripts/sandbox.sh up --seed
+
+# Removes every sandbox.
+sandbox-down:
+	./scripts/sandbox.sh down
