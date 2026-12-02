@@ -301,6 +301,16 @@ func (s *server) summary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sum)
 }
 
+func (s *server) analytics(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	a, err := s.st.Analytics(q.Get("range"), q.Get("project"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
 func (s *server) query(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		SQL string `json:"sql"`

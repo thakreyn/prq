@@ -49,6 +49,7 @@ func Handler(st *store.Store, static fs.FS, docs []byte) http.Handler {
 
 	mux.HandleFunc("GET /api/events", s.listEvents)
 	mux.HandleFunc("GET /api/summary", s.summary)
+	mux.HandleFunc("GET /api/analytics", s.analytics)
 	mux.HandleFunc("POST /api/query", s.query)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,10 @@ func Handler(st *store.Store, static fs.FS, docs []byte) http.Handler {
 	})
 
 	files := http.FileServerFS(static)
+	mux.HandleFunc("GET /analytics", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, static, "analytics.html")
+	})
 	// "/" rather than "GET /": "GET /" would overlap "/api/" with neither
 	// pattern more specific, which ServeMux rejects.
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

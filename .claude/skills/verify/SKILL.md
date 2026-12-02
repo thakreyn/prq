@@ -19,6 +19,7 @@ A prq server built from the working tree, on a random port. In Docker mode its d
 
 ```bash
 scripts/sandbox.sh up --seed        # prints name=... and url=...; --seed adds sample PRs
+scripts/sandbox.sh up --seed --history  # also ~90 days of closed reviews, for analytics
 scripts/sandbox.sh sql "$name" 'SELECT id, status FROM prs'
 scripts/sandbox.sh down "$name"     # always, when done
 ```

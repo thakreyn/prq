@@ -32,7 +32,10 @@ func newEnv(t *testing.T) *env {
 	}
 	e := &env{t: t, st: st, now: time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)}
 	st.Now = func() time.Time { return e.now }
-	static := fstest.MapFS{"index.html": {Data: []byte("<h1>prq</h1>")}}
+	static := fstest.MapFS{
+		"index.html":     {Data: []byte("<h1>prq</h1>")},
+		"analytics.html": {Data: []byte("<h1>prq analytics</h1>")},
+	}
 	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API")))
 	t.Cleanup(func() { e.srv.Close(); st.Close() })
 	return e

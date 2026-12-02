@@ -53,7 +53,9 @@ curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
 
 ## Analyse
 
-Run read-only SQL: `POST /api/query` with `{"sql": "SELECT ..."}`, or `sqlite3 -readonly ~/.prq/prq.db`. The schema and sample queries are in `/api/docs`. Never write to the database file; writes go through the API so the audit log stays complete.
+For review stats over the last 7, 30 or 90 days (count reviewed, median wait, review and turnaround times, rounds, per project and requester), use `GET /api/analytics?range=30d` (optional `&project=name`). The user can see the same at `http://127.0.0.1:7777/analytics`.
+
+For anything else, run read-only SQL: `POST /api/query` with `{"sql": "SELECT ..."}`, or `sqlite3 -readonly ~/.prq/prq.db`. The schema and sample queries are in `/api/docs`. Never write to the database file; writes go through the API so the audit log stays complete.
 
 ## Reporting back
 

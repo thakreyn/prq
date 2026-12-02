@@ -8,7 +8,8 @@
 #           The default in a Claude Code cloud session (CLAUDE_CODE_REMOTE=true),
 #           which is already a throwaway machine with no live queue to protect.
 #
-#   scripts/sandbox.sh up [--seed]     start one; prints name= and url=
+#   scripts/sandbox.sh up [--seed [--history]]  start one; prints name= and url=
+#                                     (--history adds ~90 days of closed reviews)
 #   scripts/sandbox.sh sql NAME 'SQL'  read-only query against its database
 #   scripts/sandbox.sh down [NAME]     remove one, or all of them
 #   scripts/sandbox.sh mode            print docker or local
@@ -24,6 +25,19 @@ if [ -z "$mode" ]; then
 fi
 
 if [ "${1:-}" = mode ]; then echo "$mode"; exit 0; fi
+
+# Flags for up.
+seed="" history=""
+if [ "${1:-}" = up ]; then
+  for arg in "${@:2}"; do
+    case "$arg" in
+      --seed) seed=1 ;;
+      --history) history=1 ;;
+      *) echo "unknown flag for up: $arg" >&2; exit 2 ;;
+    esac
+  done
+  if [ -n "$history" ] && [ -z "$seed" ]; then echo "--history needs --seed" >&2; exit 2; fi
+fi
 
 if [ "$mode" = local ]; then
   root="${TMPDIR:-/tmp}/prq-sandbox-$(id -u)"
@@ -74,12 +88,15 @@ PY
       ok=""
       for _ in $(seq 1 50); do curl -sf "$url/api/health" >/dev/null && { ok=1; break; }; sleep 0.1; done
       if [ -z "$ok" ]; then echo "sandbox did not start:" >&2; tail -5 "$dir/log" >&2; cleanup; exit 1; fi
-      if [ "${2:-}" = "--seed" ]; then
+      if [ -n "$seed" ]; then
         ./scripts/seed.sh "$url" >/dev/null
-        python3 -I - "$dir/prq.db" scripts/backdate.sql <<'PY'
+        sqlfiles=(scripts/backdate.sql)
+        [ -z "$history" ] || sqlfiles+=(scripts/seed-history.sql)
+        python3 -I - "$dir/prq.db" "${sqlfiles[@]}" <<'PY'
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
-con.executescript(open(sys.argv[2]).read())
+for f in sys.argv[2:]:
+    con.executescript(open(f).read())
 con.commit()
 PY
       fi
@@ -107,7 +124,7 @@ PY
       done
       ;;
     *)
-      sed -n '11,14p' "$0" | sed 's/^# *//'
+      sed -n '11,15p' "$0" | sed 's/^# *//'
       exit 2
       ;;
   esac
@@ -123,9 +140,10 @@ case "${1:-}" in
     docker run -d --rm --name "$name" --label "$LABEL" --tmpfs /data -p 127.0.0.1::7777 "$IMAGE" >/dev/null
     url="http://127.0.0.1:$(docker port "$name" 7777/tcp | head -1 | sed 's/.*://')"
     for _ in $(seq 1 50); do curl -sf "$url/api/health" >/dev/null && break; sleep 0.1; done
-    if [ "${2:-}" = "--seed" ]; then
+    if [ -n "$seed" ]; then
       ./scripts/seed.sh "$url" >/dev/null
       docker exec -i "$name" sqlite3 /data/prq.db <scripts/backdate.sql
+      [ -z "$history" ] || docker exec -i "$name" sqlite3 /data/prq.db <scripts/seed-history.sql
     fi
     echo "name=$name"
     echo "url=$url"
@@ -142,7 +160,7 @@ case "${1:-}" in
     [ -z "$ids" ] || docker rm -f $ids >/dev/null
     ;;
   *)
-    sed -n '11,14p' "$0" | sed 's/^# *//'
+    sed -n '11,15p' "$0" | sed 's/^# *//'
     exit 2
     ;;
 esac
