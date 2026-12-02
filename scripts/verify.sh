@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs every check in order and stops at the first failure:
-# gofmt, go vet, go test, build, then a smoke test against a Docker sandbox.
+# gofmt, go vet, go test, build, then a smoke test against a sandbox.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -44,6 +44,14 @@ curl -s localhost:7777/api/health     # {"ok":true}
 make logs                             # tails ~/.prq/prq.log
 ```
 
+Or install just the binary with Go:
+
+```bash
+go install github.com/thakreyn/prq@latest
+```
+
+This puts `prq` in `$(go env GOBIN)` (default `~/go/bin`) and does not set up launchd.
+
 Run `make install` again after you change the code; it reloads the service. `make uninstall` stops prq and removes the binary and plist but keeps your data in `~/.prq`.
 
 To run it in the foreground instead:
@@ -114,14 +122,19 @@ The dev server has its own port and database, so these commands never touch the 
 
 ### Checks and screenshots
 
-These need Docker and Chrome.
+`make verify` needs Docker on your own machine; `make shots` also needs Chrome. In a Claude Code cloud session neither is needed for `make verify`, see below.
 
 ```bash
-make verify       # gofmt, go vet, go test, build, then a smoke test in a Docker sandbox
+make verify       # gofmt, go vet, go test, build, then a smoke test in a sandbox
 make shots        # dashboard screenshots, light and dark, in .shots/
 ```
 
-`scripts/sandbox.sh` starts a throwaway prq in Docker, built from the working tree, with its database in memory. Agents use it through the `verify` and `see-ui` skills in `.claude/skills/`, and check features against `docs/feature-map.md`.
+`scripts/sandbox.sh` starts a throwaway prq built from the working tree. It has two modes:
+
+- **docker** (default on your machine): a container with its database in memory, so it can never touch the real queue in `~/.prq`.
+- **local** (default when `CLAUDE_CODE_REMOTE=true`, as in Claude Code cloud sessions): a plain process on a random port with its database in a temp dir. A cloud session is already a throwaway machine with no live queue, so Docker adds nothing. Local mode needs Go, `python3` and `curl`.
+
+Set `PRQ_SANDBOX=docker` or `PRQ_SANDBOX=local` to override the choice. Agents use it through the `verify` and `see-ui` skills in `.claude/skills/`, and check features against `docs/feature-map.md`.
 
 ### Layout
 
@@ -131,9 +144,14 @@ internal/store/    SQLite, the state machine and the event log
 internal/api/      HTTP handlers
 web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
+LICENSE            MIT license
 docs/feature-map.md every feature and how to check it
 launchd/           plist template used by make install
 scripts/           sample data, sandbox, screenshots and checks
 skill/prq/         Claude Code skill that teaches agents the API
 .claude/skills/    skills for agents working on prq: verify, see-ui
 ```
+
+## License
+
+[MIT](LICENSE)

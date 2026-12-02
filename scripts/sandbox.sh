@@ -1,15 +1,118 @@
 #!/usr/bin/env bash
-# Throwaway prq servers in Docker, built from the working tree. The database
-# lives in memory inside the container, so down deletes it. Never touches ~/.prq.
+# Throwaway prq servers, built from the working tree. Never touches ~/.prq.
+#
+# Two modes, chosen by PRQ_SANDBOX or, if unset, by where this runs:
+#   docker  a container with an in-memory database. The default on a person's
+#           own machine, where a real prq may be running with real data.
+#   local   a plain process on a random port with its database in a temp dir.
+#           The default in a Claude Code cloud session (CLAUDE_CODE_REMOTE=true),
+#           which is already a throwaway machine with no live queue to protect.
 #
 #   scripts/sandbox.sh up [--seed]     start one; prints name= and url=
 #   scripts/sandbox.sh sql NAME 'SQL'  read-only query against its database
 #   scripts/sandbox.sh down [NAME]     remove one, or all of them
+#   scripts/sandbox.sh mode            print docker or local
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 IMAGE=prq-sandbox
 LABEL=prq.sandbox
+
+mode="${PRQ_SANDBOX:-}"
+if [ -z "$mode" ]; then
+  if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then mode=local; else mode=docker; fi
+fi
+
+if [ "${1:-}" = mode ]; then echo "$mode"; exit 0; fi
+
+if [ "$mode" = local ]; then
+  root="${TMPDIR:-/tmp}/prq-sandbox-$(id -u)"
+  mkdir -p "$root"
+
+  # Names are always prq-sandbox-<digits>-<digits>; refuse anything else so a
+  # name can never glob or use .. to reach outside $root.
+  check_name() {
+    case "${1:-}" in
+      prq-sandbox-*[!0-9-]*|prq-sandbox-|"") echo "bad sandbox name: ${1:-}" >&2; exit 2 ;;
+      prq-sandbox-*) ;;
+      *) echo "bad sandbox name: $1" >&2; exit 2 ;;
+    esac
+  }
+
+  # Read-only SQL against a sandbox database; stands in for sqlite3 in the container.
+  dbsql() { # dbsql <db> <sql>
+    python3 -I - "$1" "$2" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+cur = con.execute(sys.argv[2])
+if cur.description:
+    cols = [d[0] for d in cur.description]
+    rows = [["" if v is None else str(v) for v in r] for r in cur.fetchall()]
+    w = [max(len(c), *(len(r[i]) for r in rows)) if rows else len(c) for i, c in enumerate(cols)]
+    print("  ".join(c.ljust(w[i]) for i, c in enumerate(cols)))
+    print("  ".join("-" * x for x in w))
+    for r in rows:
+        print("  ".join(v.ljust(w[i]) for i, v in enumerate(r)))
+PY
+  }
+
+  case "${1:-}" in
+    up)
+      name="prq-sandbox-$(date +%s)-$$"
+      dir="$root/$name"
+      mkdir -p "$dir"
+      # A failed up must not leave a server or directory behind.
+      cleanup() { [ ! -f "$dir/pid" ] || kill "$(cat "$dir/pid")" 2>/dev/null || true; rm -rf "$dir"; }
+      trap cleanup ERR
+      CGO_ENABLED=0 go build -o "$dir/prq" .
+      port=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+      url="http://127.0.0.1:$port"
+      launch=(nohup)
+      command -v setsid >/dev/null && launch=(setsid nohup)
+      "${launch[@]}" "$dir/prq" -addr "127.0.0.1:$port" -db "$dir/prq.db" >"$dir/log" 2>&1 &
+      echo $! >"$dir/pid"
+      ok=""
+      for _ in $(seq 1 50); do curl -sf "$url/api/health" >/dev/null && { ok=1; break; }; sleep 0.1; done
+      if [ -z "$ok" ]; then echo "sandbox did not start:" >&2; tail -5 "$dir/log" >&2; cleanup; exit 1; fi
+      if [ "${2:-}" = "--seed" ]; then
+        ./scripts/seed.sh "$url" >/dev/null
+        python3 -I - "$dir/prq.db" scripts/backdate.sql <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.executescript(open(sys.argv[2]).read())
+con.commit()
+PY
+      fi
+      trap - ERR
+      echo "name=$name"
+      echo "url=$url"
+      ;;
+    sql)
+      check_name "$2"
+      dbsql "$root/$2/prq.db" "$3"
+      ;;
+    down)
+      # Only directories under $root that hold a pid file are sandboxes; a process
+      # that is not recorded there is never signalled.
+      if [ $# -ge 2 ]; then check_name "$2"; fi
+      for dir in "$root"/${2:-prq-sandbox-*}; do
+        [ -f "$dir/pid" ] || continue
+        pid=$(cat "$dir/pid")
+        # Only signal the pid if it still belongs to this sandbox's binary.
+        if [ "$(ps -p "$pid" -o args= 2>/dev/null | cut -d' ' -f1)" = "$dir/prq" ]; then
+          kill "$pid" 2>/dev/null || true
+          for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+        fi
+        rm -rf "$dir"
+      done
+      ;;
+    *)
+      sed -n '11,14p' "$0" | sed 's/^# *//'
+      exit 2
+      ;;
+  esac
+  exit 0
+fi
 
 docker info >/dev/null 2>&1 || { echo "Docker is not running. Start Docker Desktop and try again." >&2; exit 1; }
 
@@ -39,7 +142,7 @@ case "${1:-}" in
     [ -z "$ids" ] || docker rm -f $ids >/dev/null
     ;;
   *)
-    sed -n '5,7p' "$0" | sed 's/^# *//'
+    sed -n '11,14p' "$0" | sed 's/^# *//'
     exit 2
     ;;
 esac

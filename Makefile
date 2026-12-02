@@ -42,7 +42,7 @@ seed:
 clean-dev:
 	rm -f dev.db dev.db-wal dev.db-shm
 
-# All checks: gofmt, vet, test, build, then a smoke test in a Docker sandbox.
+# All checks: gofmt, vet, test, build, then a smoke test in a sandbox (Docker on your machine, a local process in cloud sessions).
 verify:
 	./scripts/verify.sh
 

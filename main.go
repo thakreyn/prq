@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"prq/docs"
-	"prq/internal/api"
-	"prq/internal/store"
-	"prq/web"
+	"github.com/thakreyn/prq/docs"
+	"github.com/thakreyn/prq/internal/api"
+	"github.com/thakreyn/prq/internal/store"
+	"github.com/thakreyn/prq/web"
 )
 
 func main() {
