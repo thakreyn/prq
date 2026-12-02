@@ -112,20 +112,16 @@ make clean-dev    # stop make run first; deletes ./dev.db
 
 The dev server has its own port and database, so these commands never touch the queue in `~/.prq`.
 
-### Checks, screenshots and sandboxes
+### Checks and screenshots
 
-These need Docker and, for screenshots, Chrome.
+These need Docker and Chrome.
 
 ```bash
-make verify       # gofmt, go vet, go test, build, then a smoke test in a sandbox
-make shots        # screenshots at desktop and phone width, light and dark, in .shots/
-make sandbox-up   # a throwaway server in Docker with sample data; prints its URL
-make sandbox-down # removes every sandbox
+make verify       # gofmt, go vet, go test, build, then a smoke test in a Docker sandbox
+make shots        # dashboard screenshots, light and dark, in .shots/
 ```
 
-A sandbox builds prq from the working tree and runs it in a container on a random port on 127.0.0.1. Its database lives in memory inside the container, so removing the container deletes the data. `scripts/sandbox.sh` has more commands, such as `sql` to query a sandbox's database. Set `CHROME` if `make shots` cannot find your browser.
-
-Agents working on prq should use the `verify` and `see-ui` skills in `.claude/skills/`. `docs/feature-map.md` lists every feature and how to check it.
+`scripts/sandbox.sh` starts a throwaway prq in Docker, built from the working tree, with its database in memory. Agents use it through the `verify` and `see-ui` skills in `.claude/skills/`, and check features against `docs/feature-map.md`.
 
 ### Layout
 
@@ -137,7 +133,7 @@ web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
 docs/feature-map.md every feature and how to check it
 launchd/           plist template used by make install
-scripts/           sample data, sandbox, screenshots, smoke test, verify
+scripts/           sample data, sandbox, screenshots and checks
 skill/prq/         Claude Code skill that teaches agents the API
 .claude/skills/    skills for agents working on prq: verify, see-ui
 ```
