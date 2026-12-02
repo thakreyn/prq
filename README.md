@@ -1,47 +1,62 @@
 # prq
 
-A local queue for the pull requests I review. One Go binary serves a dashboard and a JSON API on `127.0.0.1:7777`, and keeps everything in SQLite at `~/.prq/prq.db`.
+A local queue for the pull requests you have been asked to review.
 
-- Agents add and edit PRs through the API. The dashboard has no forms.
-- The dashboard moves PRs between states and changes priority.
-- Every write lands in an audit log that agents can query with SQL.
+prq is one Go binary. It serves a dashboard and a JSON API on `127.0.0.1:7777` and stores everything in a single SQLite file. Coding agents add PRs through the API; you move them along from the dashboard. Nothing leaves your machine. There is no account, no sync and no call to GitHub, GitLab or Bitbucket.
 
-Nothing leaves the machine. There is no auth, no remote and no call to GitHub.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
+  <img alt="The prq dashboard: five PRs up next, three in progress split into Reviewing and Waiting on author, and two completed this week." src="docs/images/dashboard-light.png">
+</picture>
 
-## Quick start
+## Why
+
+Review requests come from Slack, email, standups and @-mentions across several hosts. prq keeps them in one ordered list, so the next review is always the top card, and it records how long each PR waited and how long each review took.
+
+## Features
+
+- **One queue for every host.** Takes GitHub, GitLab (including self-hosted) and Bitbucket links, and reads the repo and PR number from each.
+- **Priority first, then age.** P0 (urgent) to P3 (low), oldest first within a priority.
+- **A dashboard with no forms.** Pick, comment, resume, finish or drop a PR in one click. Press `P` to pick the head of the queue.
+- **Built for agents.** Agents add and edit PRs through a small JSON API. The server serves its own reference at `/api/docs`, and the repo ships a Claude Code skill.
+- **Audit log and SQL.** Every write goes into an event log. Agents can run read-only SQL against the database to answer questions such as "what did I review last week?"
+- **One file, no cgo.** A pure-Go SQLite driver means `go build` gives you a static binary.
+
+## Requirements
+
+- Go 1.26 or later
+- macOS, if you want `make install` to run prq at login through launchd. The server itself runs anywhere Go does.
+
+## Getting started
 
 ```bash
-make build        # builds ./bin/prq
-make run          # dev server on :7778 against ./dev.db
-make seed         # in another terminal: fills the dev server with sample PRs
-make clean-dev    # stop make run first; deletes ./dev.db
+git clone https://github.com/thakreyn/prq.git
+cd prq
+make install
 ```
 
-Open http://127.0.0.1:7778. The dev server uses its own port and database, so `make run`, `make seed` and `make clean-dev` never touch the real queue in `~/.prq`.
+`make install` builds the binary, copies it to `~/.local/bin/prq`, and registers a launchd agent that starts prq at login and restarts it if it exits. Open http://127.0.0.1:7777.
 
-Flags:
+Check that it is running:
+
+```bash
+curl -s localhost:7777/api/health     # {"ok":true}
+make logs                             # tails ~/.prq/prq.log
+```
+
+Run `make install` again after you change the code; it reloads the service. `make uninstall` stops prq and removes the binary and plist but keeps your data in `~/.prq`.
+
+To run it in the foreground instead:
+
+```bash
+make build
+./bin/prq
+```
 
 | Flag | Default |
 |---|---|
 | `-addr` | `127.0.0.1:7777` |
 | `-db` | `~/.prq/prq.db` |
-
-## Run in the background (launchd)
-
-```bash
-make install      # builds, copies to ~/.local/bin/prq, starts it at login
-make logs         # tails ~/.prq/prq.log
-make uninstall    # stops it and removes the binary and plist; keeps ~/.prq
-```
-
-`make install` writes `~/Library/LaunchAgents/com.prq.plist` and loads it with `launchctl`. launchd starts prq at login and restarts it if it exits. Run `make install` again after you change the code; it reloads the service.
-
-Check it by hand:
-
-```bash
-launchctl print gui/$(id -u)/com.prq | head   # state = running
-curl -s localhost:7777/api/health             # {"ok":true}
-```
 
 ## How a PR moves
 
@@ -55,23 +70,19 @@ queued | reviewing | waiting_on_author ──drop──▶ dropped
 done | dropped ──reopen──▶ queued
 ```
 
-The queue sorts by priority (0 urgent to 3 low), then oldest first.
-
 ## Using it from an agent
 
-The repo ships a Claude Code skill at `skill/prq/SKILL.md`, linked into user skills so every session on this machine can use the API. Set up the link once:
+The repo ships a Claude Code skill at `skill/prq/SKILL.md`. Link it into your user skills once, so every session on the machine can use it:
 
 ```bash
 ln -s "$PWD/skill/prq" ~/.claude/skills/prq
 ```
 
-Edit the skill here; the link means sessions pick up changes. Ask in plain words: "add https://github.com/acme/api/pull/481 to my queue, high priority, project costwise". For other agents, point them at `docs/API.md`, or at `http://127.0.0.1:7777/api/docs` while the server runs. It lists every endpoint, the schema and sample SQL.
+Because it is a link, edits to the skill in this repo take effect in new sessions. Then ask in plain words:
 
-A prompt that works:
+> Add https://github.com/acme/api/pull/481 to my queue, high priority, project costwise, tags backend and hotfix.
 
-> Add this PR to my prq queue (API docs at http://127.0.0.1:7777/api/docs): https://github.com/acme/api/pull/481, requested by Priya, project costwise, high priority, tags backend and hotfix.
-
-The call the agent makes:
+For other agents, point them at `docs/API.md`, or at http://127.0.0.1:7777/api/docs while the server runs. It lists every endpoint, the schema and sample SQL. The call an agent makes looks like this:
 
 ```bash
 curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
@@ -84,22 +95,30 @@ curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
 }'
 ```
 
-For analysis, agents can run read-only SQL through `POST /api/query`, or open the file directly with `sqlite3 -readonly ~/.prq/prq.db`. Writes should go through the API so the audit log stays complete.
+For analysis, agents can send read-only SQL to `POST /api/query`, or open the file with `sqlite3 -readonly ~/.prq/prq.db`. Send writes through the API so the audit log stays complete.
 
-## Layout
+## Security
+
+prq has no authentication. It listens on `127.0.0.1` only, so other machines cannot reach it. Do not bind it to a public address.
+
+## Development
+
+```bash
+make run          # dev server on :7778 against ./dev.db
+make seed         # in another terminal: fills the dev server with sample PRs
+make test         # go test ./...
+make clean-dev    # stop make run first; deletes ./dev.db
+```
+
+The dev server has its own port and database, so these commands never touch the queue in `~/.prq`.
 
 ```
-main.go            flags, server start
-internal/          store (SQLite, state machine, events) and HTTP handlers
+main.go            flags and server start
+internal/store/    SQLite, the state machine and the event log
+internal/api/      HTTP handlers
 web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
 launchd/           plist template used by make install
 scripts/seed.sh    sample data
 skill/prq/         Claude Code skill that teaches agents the API
-```
-
-## Tests
-
-```bash
-make test
 ```
