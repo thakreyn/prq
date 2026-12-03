@@ -132,6 +132,38 @@ func TestPlistScript(t *testing.T) {
 		}
 	})
 
+	t.Run("80 characters", func(t *testing.T) {
+		name := strings.Repeat("é", 80) // 160 bytes, 80 characters: allowed
+		out := filepath.Join(t.TempDir(), "com.prq.plist")
+		if msg, err := runPlist(t, out, home, &name); err != nil {
+			t.Fatalf("plist.sh: %v\n%s", err, msg)
+		}
+		if info, err := os.Stat(out); err != nil || info.Mode().Perm() != 0o644 {
+			t.Fatalf("plist mode = %v, %v; want 0644", info.Mode().Perm(), err)
+		}
+	})
+
+	// Names the server would reject fail at install time, whatever the locale.
+	for label, bad := range map[string]string{
+		"newline":      "Ada\nLovelace",
+		"tab":          "Ada\tLovelace",
+		"DEL":          "Ada\x7f",
+		"C1 control":   "Ada\u0085",
+		"invalid UTF8": "A\xffB",
+		"81 chars":     strings.Repeat("é", 81),
+	} {
+		bad := bad
+		t.Run("rejects "+label, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "com.prq.plist")
+			if msg, err := runPlist(t, out, home, &bad); err == nil {
+				t.Fatalf("plist.sh accepted %q\n%s", bad, msg)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("plist written for a rejected name")
+			}
+		})
+	}
+
 	t.Run("bad name keeps old plist", func(t *testing.T) {
 		dir := t.TempDir()
 		out := filepath.Join(dir, "com.prq.plist")

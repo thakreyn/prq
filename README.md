@@ -43,9 +43,9 @@ make install
 
 `make install` builds the binary, copies it to `~/.local/bin/prq`, and registers a launchd agent that starts prq at login and restarts it if it exits. Open http://127.0.0.1:7777.
 
-To be greeted by name, double-click the greeting at the top of the dashboard, type your name and press Enter. It is saved in the database, so it survives restarts and reinstalls. Clear it the same way.
+To be greeted by name, double-click the greeting at the top of the dashboard, type your name and press Enter. It is saved in the database, so it survives restarts and reinstalls. Clearing it goes back to the install-time default below, or to no name.
 
-You can also set a default when you install, for example on a fresh machine (launchd does not see your shell's variables). A name saved in the dashboard wins over it.
+You can also set a default when you install, for example on a fresh machine (launchd does not see your shell's variables). A name saved in the dashboard wins over it. Names are at most 80 characters; the install stops with a message otherwise.
 
 ```bash
 PRQ_NAME="Ada Lovelace" make install

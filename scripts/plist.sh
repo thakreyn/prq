@@ -13,9 +13,18 @@ out=${1:?usage: scripts/plist.sh OUTPUT}
 tmpl="$(dirname "$0")/../launchd/com.prq.plist"
 name=${PRQ_NAME:-}
 
-if [[ $name == *[[:cntrl:]]* ]]; then
-  echo "PRQ_NAME must not contain control characters or newlines" >&2
-  exit 1
+# Same rules as the server (store.CleanName), checked byte-wise so the result
+# does not depend on the locale: valid UTF-8, at most 80 characters, no
+# control characters (C0, DEL or C1).
+die() { echo "PRQ_NAME: $*" >&2; exit 1; }
+if [ -n "$name" ]; then
+  printf '%s' "$name" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || die "must be valid UTF-8"
+  chars=$(printf '%s' "$name" | LC_ALL=C tr -d '\200-\277' | wc -c)
+  [ "$chars" -le 80 ] || die "must be at most 80 characters (got $((chars)))"
+  # grep reads lines, so newlines are checked on their own.
+  if [[ $name == *$'\n'* ]] || printf '%s' "$name" | LC_ALL=C grep -Eq $'[\x01-\x1f\x7f]|\xc2[\x80-\x9f]'; then
+    die "must not contain control characters or newlines"
+  fi
 fi
 
 tmp=$(mktemp "$out.XXXXXX")
@@ -40,5 +49,6 @@ PLIST_HOME=$HOME PLIST_NAME=$name awk '
   { print put(put($0, "__HOME__", home), "__NAME__", name) }
 ' "$tmpl" >"$tmp"
 
+chmod 644 "$tmp" # mktemp creates 0600; match what launchd plists normally use
 mv "$tmp" "$out"
 trap - EXIT
