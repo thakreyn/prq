@@ -18,7 +18,7 @@ curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
   "link": "https://github.com/acme/api/pull/481",
   "title": "Add rate limiter to ingest",
   "requester": "priya",
-  "project": "costwise",
+  "project": "storefront",
   "tags": ["backend"],
   "priority": 2
 }'

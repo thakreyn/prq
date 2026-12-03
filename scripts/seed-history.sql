@@ -15,7 +15,7 @@ week AS (
 ),
 base AS (
   SELECT i,
-    CASE WHEN i % 10 < 6 THEN 'costwise' WHEN i % 10 < 9 THEN 'platform' ELSE 'side' END AS project,
+    CASE WHEN i % 10 < 6 THEN 'storefront' WHEN i % 10 < 9 THEN 'platform' ELSE 'side' END AS project,
     CASE WHEN (i * 7) % 10 = 0 THEN 0 WHEN (i * 7) % 10 < 4 THEN 1 WHEN (i * 7) % 10 < 8 THEN 2 ELSE 3 END AS priority,
     CASE WHEN (i * 13) % 10 < 4 THEN 1 WHEN (i * 13) % 10 < 8 THEN 2 ELSE 3 END AS rounds0,
     -- About one in twelve is dropped; half of those never left the queue.
@@ -43,25 +43,25 @@ SELECT i, project, priority, rounds, review, author, wait, closed,
   strftime('%Y-%m-%dT%H:%M:%SZ', closed,
     printf('-%d seconds', wait + rounds * review + max(rounds - 1, 0) * author)) AS created,
   CASE project
-    WHEN 'costwise' THEN CASE (i * 7) % 5 WHEN 0 THEN 'priya' WHEN 1 THEN 'marco' WHEN 2 THEN 'lena' WHEN 3 THEN 'omar' ELSE 'ana' END
+    WHEN 'storefront' THEN CASE (i * 7) % 5 WHEN 0 THEN 'priya' WHEN 1 THEN 'marco' WHEN 2 THEN 'lena' WHEN 3 THEN 'omar' ELSE 'ana' END
     WHEN 'platform' THEN CASE (i * 5) % 3 WHEN 0 THEN 'dev' WHEN 1 THEN 'sam' ELSE 'renovate' END
     ELSE 'me'
   END AS requester,
   CASE project
-    WHEN 'costwise' THEN CASE WHEN i % 2 = 0 THEN 'acme/api' ELSE 'acme/web' END
+    WHEN 'storefront' THEN CASE WHEN i % 2 = 0 THEN 'acme/api' ELSE 'acme/web' END
     WHEN 'platform' THEN 'acme/infra'
     ELSE 'me/prq'
   END AS repo,
   CASE project
-    WHEN 'costwise' THEN CASE WHEN i % 2 = 0 THEN 200 + i ELSE 1000 + i END
+    WHEN 'storefront' THEN CASE WHEN i % 2 = 0 THEN 200 + i ELSE 1000 + i END
     WHEN 'platform' THEN 100 + i
     ELSE 10 + i
   END AS number,
   CASE project
-    WHEN 'costwise' THEN CASE (i * 3) % 10
-      WHEN 0 THEN 'Fix rounding in invoice totals' WHEN 1 THEN 'Cache exchange rates per day'
-      WHEN 2 THEN 'Budget alerts: email digest' WHEN 3 THEN 'Cost explorer: filter by account'
-      WHEN 4 THEN 'Speed up usage import' WHEN 5 THEN 'Retry failed webhook deliveries'
+    WHEN 'storefront' THEN CASE (i * 3) % 10
+      WHEN 0 THEN 'Fix rounding in cart totals' WHEN 1 THEN 'Cache shipping rates per day'
+      WHEN 2 THEN 'Stock alerts: email digest' WHEN 3 THEN 'Search: filter by category'
+      WHEN 4 THEN 'Speed up catalog import' WHEN 5 THEN 'Retry failed webhook deliveries'
       WHEN 6 THEN 'Chart tooltips show currency' WHEN 7 THEN 'Remove unused feature flags'
       WHEN 8 THEN 'Paginate audit log API' ELSE 'Validate tag keys on upload' END
     WHEN 'platform' THEN CASE (i * 3) % 6
