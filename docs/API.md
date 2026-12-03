@@ -21,7 +21,7 @@ prq tracks the pull requests waiting for my review. It runs on this machine only
   "number": 481,
   "title": "Add rate limiter to ingest",
   "requester": "priya",
-  "project": "costwise",
+  "project": "storefront",
   "tags": ["backend", "hotfix"],
   "priority": 1,
   "status": "queued",
@@ -44,7 +44,7 @@ prq tracks the pull requests waiting for my review. It runs on this machine only
 | `picked_at` | First time the PR moved to `reviewing`. Set once. |
 | `closed_at` | Time the PR moved to `done` or `dropped`. Cleared on `reopen`. |
 
-Project and tag names are case-insensitive: `Costwise` and `costwise` are the same project. The name keeps the casing of first use.
+Project and tag names are case-insensitive: `Storefront` and `storefront` are the same project. The name keeps the casing of first use.
 
 ### States
 
@@ -71,7 +71,7 @@ The queue order is `priority` ascending, then `created_at` ascending.
 ### Project
 
 ```json
-{ "id": 3, "name": "costwise", "type": "client", "created_at": "...", "open_count": 4 }
+{ "id": 3, "name": "storefront", "type": "client", "created_at": "...", "open_count": 4 }
 ```
 
 `type` is one of `internal`, `client`, `personal`, `experimental`. Default `client`. `open_count` counts PRs in `queued`, `reviewing` or `waiting_on_author`.
@@ -124,7 +124,7 @@ curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
   "link": "https://github.com/acme/api/pull/481",
   "title": "Add rate limiter to ingest",
   "requester": "priya",
-  "project": "costwise",
+  "project": "storefront",
   "project_type": "client",
   "tags": ["backend", "hotfix"],
   "priority": 1,
@@ -141,7 +141,7 @@ Query parameters, all optional:
 | Param | Example | Meaning |
 |---|---|---|
 | `status` | `queued,reviewing` | Comma-separated statuses. Default: all. |
-| `project` | `costwise` | Project name. |
+| `project` | `storefront` | Project name. |
 | `tag` | `hotfix` | Tag name. |
 | `closed_since` | `2026-10-27T00:00:00Z` | Only PRs with `closed_at` at or after this time. |
 
@@ -236,28 +236,28 @@ How the reviews closed in a window went: throughput, waits, review rounds and wh
 - `project`: optional project name, matched ignoring case. An unknown project returns zeros.
 
 ```bash
-curl -s 'localhost:7777/api/analytics?range=30d&project=costwise'
+curl -s 'localhost:7777/api/analytics?range=30d&project=storefront'
 ```
 
 ```json
 {
   "range": "30d", "days": 30, "bucket": "day",
   "from": "2026-11-03T00:00:00Z", "to": "2026-12-02T18:00:00Z",
-  "project": "costwise",
+  "project": "storefront",
   "reviewed": 21, "reviewed_all": 33, "reviewed_prev": 17, "dropped": 2,
   "median_wait_seconds": 115200, "median_wait_prev_seconds": 90000,
   "median_review_seconds": 7200, "median_author_seconds": 0,
   "median_turnaround_seconds": 180000,
-  "median_pr": { "id": 31, "title": "Paginate invoice export", "wait_seconds": 151200,
+  "median_pr": { "id": 31, "title": "Paginate order export", "wait_seconds": 151200,
                  "review_seconds": 5400, "author_seconds": 23400, "turnaround_seconds": 180000 },
   "buckets": [{ "start": "2026-11-03T00:00:00Z", "count": 1 }],
   "by_priority": [{ "priority": 0, "count": 2, "median_wait_seconds": 3600, "median_turnaround_seconds": 20000 }],
-  "by_project": [{ "project": "costwise", "count": 12, "median_turnaround_seconds": 150000 }],
+  "by_project": [{ "project": "storefront", "count": 12, "median_turnaround_seconds": 150000 }],
   "by_requester": [{ "requester": "lena", "count": 5, "avg_rounds": 1.4 }],
-  "projects": [{ "project": "costwise", "reviewed": 12 }, { "project": "platform", "reviewed": 5 }],
+  "projects": [{ "project": "storefront", "reviewed": 12 }, { "project": "platform", "reviewed": 5 }],
   "prs": [{
     "id": 10, "link": "https://github.com/acme/api/pull/470", "repo": "acme/api", "number": 470,
-    "title": "Legacy auth cleanup", "project": "costwise", "priority": 2, "requester": "omar", "status": "done",
+    "title": "Legacy auth cleanup", "project": "storefront", "priority": 2, "requester": "omar", "status": "done",
     "created_at": "2026-11-30T09:00:00Z", "picked_at": "2026-11-30T10:00:00Z", "closed_at": "2026-11-30T10:30:00Z",
     "wait_seconds": 3600, "review_seconds": 1800, "author_seconds": 0, "rounds": 1, "turnaround_seconds": 5400,
     "timeline": [

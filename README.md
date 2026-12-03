@@ -94,7 +94,7 @@ ln -s "$PWD/skill/prq" ~/.claude/skills/prq
 
 Because it is a link, edits to the skill in this repo take effect in new sessions. Then ask in plain words:
 
-> Add https://github.com/acme/api/pull/481 to my queue, high priority, project costwise, tags backend and hotfix.
+> Add https://github.com/acme/api/pull/481 to my queue, high priority, project storefront, tags backend and hotfix.
 
 For other agents, point them at `docs/API.md`, or at http://127.0.0.1:7777/api/docs while the server runs. It lists every endpoint, the schema and sample SQL. The call an agent makes looks like this:
 
@@ -103,7 +103,7 @@ curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
   "link": "https://github.com/acme/api/pull/481",
   "title": "Add rate limiter to ingest",
   "requester": "priya",
-  "project": "costwise",
+  "project": "storefront",
   "tags": ["backend", "hotfix"],
   "priority": 1
 }'

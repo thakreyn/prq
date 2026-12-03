@@ -273,11 +273,11 @@ func TestCreateValidationAndDuplicate(t *testing.T) {
 
 func TestCreateProjectsAndTagsCaseInsensitive(t *testing.T) {
 	e := newEnv(t)
-	a := e.add(map[string]any{"link": "https://a.test/1", "project": "Costwise", "project_type": "internal",
+	a := e.add(map[string]any{"link": "https://a.test/1", "project": "Storefront", "project_type": "internal",
 		"tags": []string{"Backend", " hotfix ", "", "backend"}})
-	b := e.add(map[string]any{"link": "https://a.test/2", "project": "costwise", "project_type": "personal",
+	b := e.add(map[string]any{"link": "https://a.test/2", "project": "storefront", "project_type": "personal",
 		"tags": []string{"BACKEND"}})
-	if *a.Project != "Costwise" || *b.Project != "Costwise" {
+	if *a.Project != "Storefront" || *b.Project != "Storefront" {
 		t.Fatalf("project names: %v %v", *a.Project, *b.Project)
 	}
 	if fmt.Sprint(a.Tags) != "[Backend hotfix]" || fmt.Sprint(b.Tags) != "[Backend]" {
@@ -293,7 +293,7 @@ func TestCreateProjectsAndTagsCaseInsensitive(t *testing.T) {
 	if len(tags.Tags) != 2 {
 		t.Fatalf("tags: %+v", tags.Tags)
 	}
-	if code := e.do("POST", "/api/projects", map[string]any{"name": "COSTWISE"}, nil); code != 409 {
+	if code := e.do("POST", "/api/projects", map[string]any{"name": "STOREFRONT"}, nil); code != 409 {
 		t.Errorf("duplicate project: status %d, want 409", code)
 	}
 	if code := e.do("POST", "/api/tags", map[string]any{"name": "HotFix"}, nil); code != 409 {

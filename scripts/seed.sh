@@ -23,17 +23,17 @@ mv() {
 }
 
 echo "Adding PRs"
-p1=$(add '{"link":"https://github.com/acme/api/pull/481","title":"Add rate limiter to ingest","requester":"priya","project":"costwise","project_type":"client","tags":["backend","hotfix"],"priority":0,"note":"asked on Slack"}')
-p2=$(add '{"link":"https://github.com/acme/api/pull/486","title":"Paginate invoice export","requester":"marco","project":"costwise","tags":["backend"],"priority":1}')
-p3=$(add '{"link":"https://github.com/acme/web/pull/1203","title":"Cost explorer: group by tag","requester":"lena","project":"costwise","tags":["frontend"],"priority":2}')
+p1=$(add '{"link":"https://github.com/acme/api/pull/481","title":"Add rate limiter to ingest","requester":"priya","project":"storefront","project_type":"client","tags":["backend","hotfix"],"priority":0,"note":"asked on Slack"}')
+p2=$(add '{"link":"https://github.com/acme/api/pull/486","title":"Paginate order export","requester":"marco","project":"storefront","tags":["backend"],"priority":1}')
+p3=$(add '{"link":"https://github.com/acme/web/pull/1203","title":"Search: group results by tag","requester":"lena","project":"storefront","tags":["frontend"],"priority":2}')
 p4=$(add '{"link":"https://gitlab.com/acme/platform/billing/-/merge_requests/57","title":"Move cron jobs to Temporal","requester":"dev","project":"platform","project_type":"internal","tags":["infra"],"priority":1}')
 p5=$(add '{"link":"https://gitlab.com/acme/platform/billing/-/merge_requests/61","title":"Bump Postgres driver","requester":"renovate","project":"platform","tags":["deps"],"priority":3}')
 p6=$(add '{"link":"https://github.com/acme/infra/pull/88","title":"Terraform: split staging VPC","requester":"sam","project":"platform","tags":["infra"],"priority":2}')
-p7=$(add '{"link":"https://bitbucket.org/acme/mobile/pull-requests/34","title":"Offline mode for timesheets","requester":"ana","project":"Costwise","tags":["mobile","Frontend"],"priority":2}')
+p7=$(add '{"link":"https://bitbucket.org/acme/mobile/pull-requests/34","title":"Offline mode for wishlists","requester":"ana","project":"Storefront","tags":["mobile","Frontend"],"priority":2}')
 p8=$(add '{"link":"https://github.com/me/dotfiles/pull/12","title":"Switch prompt to starship","requester":"me","project":"side","project_type":"personal","tags":["tooling"],"priority":3}')
 p9=$(add '{"link":"https://github.com/me/prq/pull/3","title":"Add weekly digest","requester":"me","project":"side","tags":["backend"],"priority":2}')
-p10=$(add '{"link":"https://github.com/acme/api/pull/470","title":"Legacy auth cleanup","requester":"omar","project":"costwise","tags":["backend","cleanup"],"priority":2}')
-p11=$(add '{"link":"https://github.com/acme/web/pull/1190","title":"Dark mode tokens","requester":"lena","project":"costwise","tags":["frontend"],"priority":2}')
+p10=$(add '{"link":"https://github.com/acme/api/pull/470","title":"Legacy auth cleanup","requester":"omar","project":"storefront","tags":["backend","cleanup"],"priority":2}')
+p11=$(add '{"link":"https://github.com/acme/web/pull/1190","title":"Dark mode tokens","requester":"lena","project":"storefront","tags":["frontend"],"priority":2}')
 
 echo "Moving PRs"
 mv "$p1" pick                                   # reviewing
