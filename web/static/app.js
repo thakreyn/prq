@@ -2,7 +2,7 @@
 (function () {
   "use strict";
 
-  var NAME = "Yash";
+  var name = ""; // from GET /api/config
   var POLL_MS = 10000;
   var STORE_KEY = "prq.project";
   var IN_PROGRESS = ["reviewing", "waiting_on_author"];
@@ -89,7 +89,7 @@
   function greeting() {
     var h = new Date().getHours();
     var part = h >= 5 && h < 12 ? "morning" : h >= 12 && h < 17 ? "afternoon" : "evening";
-    return "Good " + part + ", " + NAME + ".";
+    return "Good " + part + (name ? ", " + name : "") + ".";
   }
 
   // ---------- API ----------
@@ -611,5 +611,9 @@
 
   state.project = readProject();
   $("greeting").textContent = greeting();
+  fetch("/api/config").then(function (r) { return r.ok ? r.json() : {}; }).then(function (c) {
+    name = (c && c.name) || "";
+    $("greeting").textContent = greeting();
+  }).catch(function () {});
   refresh().then(schedule);
 })();

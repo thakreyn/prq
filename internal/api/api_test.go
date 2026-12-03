@@ -36,7 +36,7 @@ func newEnv(t *testing.T) *env {
 		"index.html":     {Data: []byte("<h1>prq</h1>")},
 		"analytics.html": {Data: []byte("<h1>prq analytics</h1>")},
 	}
-	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API")))
+	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API"), "Ada"))
 	t.Cleanup(func() { e.srv.Close(); st.Close() })
 	return e
 }
@@ -566,6 +566,10 @@ func TestMiscEndpoints(t *testing.T) {
 	var health map[string]bool
 	if code := e.do("GET", "/api/health", nil, &health); code != 200 || !health["ok"] {
 		t.Fatalf("health: %d %v", code, health)
+	}
+	var cfg map[string]string
+	if code := e.do("GET", "/api/config", nil, &cfg); code != 200 || cfg["name"] != "Ada" {
+		t.Fatalf("config: %d %v", code, cfg)
 	}
 	var nf map[string]string
 	if code := e.do("GET", "/api/nope", nil, &nf); code != 404 || nf["error"] == "" {

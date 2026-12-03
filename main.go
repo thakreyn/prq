@@ -25,6 +25,7 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7777", "listen address")
 	dbPath := flag.String("db", "~/.prq/prq.db", "SQLite database file")
+	name := flag.String("name", os.Getenv("PRQ_NAME"), "name for the dashboard greeting (default $PRQ_NAME)")
 	flag.Parse()
 
 	path := *dbPath
@@ -49,7 +50,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Addr: *addr, Handler: api.Handler(st, static, docs.API), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: api.Handler(st, static, docs.API, strings.TrimSpace(*name)), ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

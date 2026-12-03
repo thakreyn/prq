@@ -43,6 +43,12 @@ make install
 
 `make install` builds the binary, copies it to `~/.local/bin/prq`, and registers a launchd agent that starts prq at login and restarts it if it exits. Open http://127.0.0.1:7777.
 
+To be greeted by name, pass it at install time (launchd does not see your shell's variables):
+
+```bash
+PRQ_NAME=Ada make install
+```
+
 Check that it is running:
 
 ```bash
@@ -71,6 +77,7 @@ make build
 |---|---|
 | `-addr` | `127.0.0.1:7777` |
 | `-db` | `~/.prq/prq.db` |
+| `-name` | `$PRQ_NAME`, or none. Your name for the dashboard greeting. |
 
 ## How a PR moves
 

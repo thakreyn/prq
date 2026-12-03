@@ -319,6 +319,7 @@ Write through the HTTP API, not the file, so every change lands in the audit log
 ### Other
 
 - `GET /api/health` returns `{"ok": true}`.
+- `GET /api/config` returns `{"name": "..."}`: the greeting name from `-name` or `PRQ_NAME`, empty when unset.
 - `GET /api/docs` returns this file as `text/markdown`.
 - `GET /analytics` serves the analytics page; `GET /` serves the queue.
 
