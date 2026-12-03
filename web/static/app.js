@@ -92,6 +92,61 @@
     return "Good " + part + (name ? ", " + name : "") + ".";
   }
 
+  // ---------- greeting name: double-click (or Enter when focused) to edit ----------
+
+  var editingName = false;
+
+  function showGreeting() {
+    if (!editingName) $("greeting").textContent = greeting();
+  }
+
+  function loadName() {
+    return api("GET", "/api/config").then(function (c) {
+      name = (c && c.name) || "";
+      showGreeting();
+    }).catch(function () { /* keep the plain greeting */ });
+  }
+
+  function editName() {
+    if (editingName) return;
+    editingName = true;
+    var h = $("greeting");
+    var input = document.createElement("input");
+    input.className = "name-input";
+    input.type = "text";
+    input.maxLength = 80;
+    input.value = name;
+    input.placeholder = "Your name";
+    input.setAttribute("aria-label", "Your name for the greeting");
+    h.textContent = "";
+    h.appendChild(input);
+    input.focus();
+    input.select();
+
+    var done = false;
+    function finish(save) {
+      if (done) return;
+      done = true;
+      var next = input.value.trim();
+      editingName = false;
+      if (!save || next === name) { showGreeting(); h.focus(); return; }
+      api("PUT", "/api/config", { name: next }).then(function (c) {
+        name = (c && c.name) || "";
+        showGreeting();
+        toast(next ? "Saved. Hi, " + name + "." : "Name cleared.");
+      }).catch(function (err) {
+        showGreeting();
+        toast(err.message || "Could not save the name.");
+      });
+      h.focus();
+    }
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
+    });
+    input.addEventListener("blur", function () { finish(true); });
+  }
+
   // ---------- API ----------
 
   function api(method, path, body) {
@@ -210,7 +265,7 @@
     if (state.menu) { state.deferred = true; return; }
     state.deferred = false;
 
-    $("greeting").textContent = greeting();
+    showGreeting();
     renderStats(d.summary);
     renderFilter(d.projects);
 
@@ -610,10 +665,11 @@
   });
 
   state.project = readProject();
-  $("greeting").textContent = greeting();
-  fetch("/api/config").then(function (r) { return r.ok ? r.json() : {}; }).then(function (c) {
-    name = (c && c.name) || "";
-    $("greeting").textContent = greeting();
-  }).catch(function () {});
+  showGreeting();
+  $("greeting").addEventListener("dblclick", editName);
+  $("greeting").addEventListener("keydown", function (e) {
+    if (e.target === this && e.key === "Enter") { e.preventDefault(); editName(); }
+  });
+  loadName();
   refresh().then(schedule);
 })();

@@ -5,8 +5,6 @@ LABEL     := com.prq
 DOMAIN    := gui/$(shell id -u)
 ADDR      ?= 127.0.0.1:7777
 DEV_ADDR  ?= 127.0.0.1:7778
-# Your name for the dashboard greeting. Read from the environment, e.g. PRQ_NAME=Ada make install.
-PRQ_NAME  ?=
 
 .PHONY: build run test install uninstall logs seed clean-dev verify shots
 
@@ -23,7 +21,9 @@ test:
 install: build
 	mkdir -p $(HOME)/.local/bin $(HOME)/.prq $(HOME)/Library/LaunchAgents
 	cp $(BIN) $(INSTALL)
-	sed -e 's|__HOME__|$(HOME)|g' -e 's|__NAME__|$(PRQ_NAME)|g' launchd/com.prq.plist > $(PLIST)
+	@# The script reads PRQ_NAME from the environment. Do not pass it as a make
+	@# variable here: make would expand any dollar sign inside the name.
+	scripts/plist.sh $(PLIST)
 	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
 	launchctl bootstrap $(DOMAIN) $(PLIST)
 	@echo "prq installed; open http://$(ADDR)"

@@ -319,7 +319,8 @@ Write through the HTTP API, not the file, so every change lands in the audit log
 ### Other
 
 - `GET /api/health` returns `{"ok": true}`.
-- `GET /api/config` returns `{"name": "..."}`: the greeting name from `-name` or `PRQ_NAME`, empty when unset.
+- `GET /api/config` returns `{"name": "..."}`: the dashboard greeting name, empty when none is set. A name saved with `PUT` wins; otherwise it is `-name`, then `PRQ_NAME`.
+- `PUT /api/config` with `{"name": "Ada"}` saves the greeting name and returns the new config. `{"name": ""}` clears the saved name, so `-name` / `PRQ_NAME` applies again. At most 80 characters, no control characters; otherwise `400`. The dashboard does this when you double-click the greeting.
 - `GET /api/docs` returns this file as `text/markdown`.
 - `GET /analytics` serves the analytics page; `GET /` serves the queue.
 
@@ -356,6 +357,12 @@ CREATE TABLE prs (
   updated_at TEXT NOT NULL,
   picked_at  TEXT,
   closed_at  TEXT
+);
+
+CREATE TABLE settings (     -- key/value; "name" is the greeting name
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 
 CREATE TABLE pr_tags (

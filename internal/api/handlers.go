@@ -333,3 +333,56 @@ func deref(p *string) string {
 	}
 	return *p
 }
+
+// nameSetting is the settings key for the greeting name saved from the page.
+const nameSetting = "name"
+
+type config struct {
+	Name string `json:"name"`
+}
+
+func (s *server) config() (*config, error) {
+	saved, err := s.st.Setting(nameSetting)
+	if err != nil {
+		return nil, err
+	}
+	if saved != "" {
+		return &config{Name: saved}, nil
+	}
+	return &config{Name: s.defaultName}, nil
+}
+
+func (s *server) getConfig(w http.ResponseWriter, r *http.Request) {
+	c, err := s.config()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// putConfig saves the greeting name. An empty name clears the saved one, so
+// the -name / PRQ_NAME default applies again.
+func (s *server) putConfig(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Name *string `json:"name"`
+	}
+	if err := decode(r, &b, false); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if b.Name == nil {
+		writeErr(w, http.StatusBadRequest, "name is required (use \"\" to clear it)")
+		return
+	}
+	name, err := store.CleanName(*b.Name)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.st.SetSetting(nameSetting, name); err != nil {
+		fail(w, err)
+		return
+	}
+	s.getConfig(w, r)
+}

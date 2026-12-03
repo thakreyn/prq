@@ -98,6 +98,26 @@ a { color: inherit; }
   line-height: 1.2;
   font-weight: 600;
   letter-spacing: -0.02em;
+  cursor: default;
+  border-radius: 4px;
+}
+.greeting:focus-visible {
+  outline: 2px solid var(--line-strong);
+  outline-offset: 4px;
+}
+.name-input {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  padding: 0;
+  width: min(14em, 100%);
+  outline: none;
+}
+.name-input::placeholder {
+  color: var(--ink-3);
 }
 
 .stats {
