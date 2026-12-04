@@ -25,6 +25,7 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7777", "listen address")
 	dbPath := flag.String("db", "~/.prq/prq.db", "SQLite database file")
+	name := flag.String("name", "", "name for the dashboard greeting (default $PRQ_NAME)")
 	flag.Parse()
 
 	path := *dbPath
@@ -45,11 +46,19 @@ func main() {
 	}
 	defer st.Close()
 
+	// A bad name is cosmetic: warn and carry on, rather than exit and have
+	// launchd restart prq in a loop.
+	greeting, err := store.CleanName(greetingName(*name, os.Getenv("PRQ_NAME")))
+	if err != nil {
+		log.Printf("ignoring -name / PRQ_NAME: %v", err)
+		greeting = ""
+	}
+
 	static, err := fs.Sub(web.FS, "static")
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Addr: *addr, Handler: api.Handler(st, static, docs.API), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: api.Handler(st, static, docs.API, greeting), ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -64,4 +73,13 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+}
+
+// greetingName picks the dashboard greeting name: the -name flag, or
+// PRQ_NAME when the flag is empty or unset. Surrounding space is dropped.
+func greetingName(flagValue, env string) string {
+	if n := strings.TrimSpace(flagValue); n != "" {
+		return n
+	}
+	return strings.TrimSpace(env)
 }

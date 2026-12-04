@@ -2,7 +2,7 @@
 (function () {
   "use strict";
 
-  var NAME = "Yash";
+  var name = ""; // from GET /api/config
   var POLL_MS = 10000;
   var STORE_KEY = "prq.project";
   var IN_PROGRESS = ["reviewing", "waiting_on_author"];
@@ -89,7 +89,75 @@
   function greeting() {
     var h = new Date().getHours();
     var part = h >= 5 && h < 12 ? "morning" : h >= 12 && h < 17 ? "afternoon" : "evening";
-    return "Good " + part + ", " + NAME + ".";
+    return "Good " + part + (name ? ", " + name : "") + ".";
+  }
+
+  // ---------- greeting name: double-click (or Enter when focused) to edit ----------
+
+  var editingName = false;
+  var savingName = false;
+
+  function showGreeting() {
+    if (!editingName) $("greeting").textContent = greeting();
+  }
+
+  function loadName() {
+    return api("GET", "/api/config").then(function (c) {
+      name = (c && c.name) || "";
+      showGreeting();
+    }).catch(function () { /* keep the plain greeting */ });
+  }
+
+  // value: text to start with (after a failed save); defaults to the current name.
+  function editName(value) {
+    if (editingName || savingName) return;
+    editingName = true;
+    var h = $("greeting");
+    var input = document.createElement("input");
+    input.className = "name-input";
+    input.type = "text";
+    input.value = typeof value === "string" ? value : name;
+    input.placeholder = "Your name";
+    input.setAttribute("aria-label", "Your name for the greeting");
+    h.textContent = "";
+    h.appendChild(input);
+    input.focus();
+    input.select();
+
+    var done = false;
+    // refocus: put focus back on the greeting (Enter, Escape). Not on blur,
+    // so Tab moves on to the next control as usual.
+    function finish(save, refocus) {
+      if (done) return;
+      done = true;
+      var next = input.value.trim();
+      editingName = false;
+      if (!save || next === name) {
+        showGreeting();
+        if (refocus) h.focus();
+        return;
+      }
+      savingName = true;
+      showGreeting();
+      if (refocus) h.focus();
+      api("PUT", "/api/config", { name: next }).then(function (c) {
+        savingName = false;
+        name = (c && c.name) || "";
+        showGreeting();
+        if (next) toast("Saved. Hi, " + name + ".");
+        else if (name) toast("Saved name cleared. Using the default from -name / PRQ_NAME: " + name + ".");
+        else toast("Name cleared.");
+      }).catch(function (err) {
+        savingName = false;
+        toast(err.message || "Could not save the name.");
+        editName(next); // keep what was typed so it can be fixed
+      });
+    }
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); finish(true, true); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false, true); }
+    });
+    input.addEventListener("blur", function () { finish(true, false); });
   }
 
   // ---------- API ----------
@@ -210,7 +278,7 @@
     if (state.menu) { state.deferred = true; return; }
     state.deferred = false;
 
-    $("greeting").textContent = greeting();
+    showGreeting();
     renderStats(d.summary);
     renderFilter(d.projects);
 
@@ -610,6 +678,11 @@
   });
 
   state.project = readProject();
-  $("greeting").textContent = greeting();
+  showGreeting();
+  $("greeting").addEventListener("dblclick", function () { editName(); });
+  $("greeting").addEventListener("keydown", function (e) {
+    if (e.target === this && e.key === "Enter") { e.preventDefault(); editName(); }
+  });
+  loadName();
   refresh().then(schedule);
 })();

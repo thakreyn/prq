@@ -85,6 +85,12 @@ CREATE TABLE IF NOT EXISTS events (
   created_at  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS prs_status ON prs(status);
 CREATE INDEX IF NOT EXISTS prs_project ON prs(project_id);
 CREATE INDEX IF NOT EXISTS pr_tags_tag ON pr_tags(tag_id);

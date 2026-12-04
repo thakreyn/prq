@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -36,7 +37,7 @@ func newEnv(t *testing.T) *env {
 		"index.html":     {Data: []byte("<h1>prq</h1>")},
 		"analytics.html": {Data: []byte("<h1>prq analytics</h1>")},
 	}
-	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API")))
+	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API"), "Ada"))
 	t.Cleanup(func() { e.srv.Close(); st.Close() })
 	return e
 }
@@ -561,11 +562,104 @@ func TestWeekStartIsMondayLocal(t *testing.T) {
 	}
 }
 
+func TestConfigName(t *testing.T) {
+	e := newEnv(t) // default name "Ada", as if from -name / PRQ_NAME
+	get := func() string {
+		t.Helper()
+		var c map[string]string
+		if code := e.do("GET", "/api/config", nil, &c); code != 200 {
+			t.Fatalf("GET /api/config: %d", code)
+		}
+		return c["name"]
+	}
+	put := func(body any) (int, map[string]string) {
+		t.Helper()
+		var c map[string]string
+		return e.do("PUT", "/api/config", body, &c), c
+	}
+
+	if got := get(); got != "Ada" {
+		t.Fatalf("default name = %q, want Ada", got)
+	}
+	// A saved name wins over the default, and is trimmed.
+	if code, c := put(map[string]any{"name": "  Grace Hopper "}); code != 200 || c["name"] != "Grace Hopper" {
+		t.Fatalf("PUT Grace: %d %v", code, c)
+	}
+	if got := get(); got != "Grace Hopper" {
+		t.Fatalf("after PUT, name = %q", got)
+	}
+	// Characters that broke the old install step are fine here.
+	for _, n := range []string{"O'Neil", "A&B <x>", `Jo$hn \1 |`, "Zoë 李"} {
+		if code, c := put(map[string]any{"name": n}); code != 200 || c["name"] != n {
+			t.Fatalf("PUT %q: %d %v", n, code, c)
+		}
+	}
+	// The saved name lives in the database: a fresh handler on the same store sees it.
+	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "Ada"))
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/api/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var again map[string]string
+	json.NewDecoder(res.Body).Decode(&again)
+	res.Body.Close()
+	if again["name"] != "Zoë 李" {
+		t.Fatalf("after restart, name = %q", again["name"])
+	}
+	// Clearing it brings back the default.
+	if code, c := put(map[string]any{"name": "   "}); code != 200 || c["name"] != "Ada" {
+		t.Fatalf("PUT empty: %d %v", code, c)
+	}
+	if got := get(); got != "Ada" {
+		t.Fatalf("after clear, name = %q, want Ada", got)
+	}
+
+	// Bad input is rejected and changes nothing.
+	long := strings.Repeat("é", 81)
+	for _, body := range []any{
+		map[string]any{"name": long},
+		map[string]any{"name": "Ada\nLovelace"},
+		map[string]any{"name": 42},
+		map[string]any{},
+		nil,
+	} {
+		if code, _ := put(body); code != 400 {
+			t.Errorf("PUT %v: %d, want 400", body, code)
+		}
+	}
+	if code, _ := put(map[string]any{"name": strings.Repeat("é", 80)}); code != 200 {
+		t.Errorf("PUT 80 characters: %d, want 200", code)
+	}
+}
+
+func TestConfigWithoutName(t *testing.T) {
+	e := newEnv(t)
+	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, ""))
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/api/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var cfg map[string]string
+	if err := json.NewDecoder(res.Body).Decode(&cfg); err != nil || res.StatusCode != 200 {
+		t.Fatalf("config: %d %v", res.StatusCode, err)
+	}
+	if name, ok := cfg["name"]; !ok || name != "" {
+		t.Fatalf(`config = %v, want {"name": ""}`, cfg)
+	}
+}
+
 func TestMiscEndpoints(t *testing.T) {
 	e := newEnv(t)
 	var health map[string]bool
 	if code := e.do("GET", "/api/health", nil, &health); code != 200 || !health["ok"] {
 		t.Fatalf("health: %d %v", code, health)
+	}
+	var cfg map[string]string
+	if code := e.do("GET", "/api/config", nil, &cfg); code != 200 || cfg["name"] != "Ada" {
+		t.Fatalf("config: %d %v", code, cfg)
 	}
 	var nf map[string]string
 	if code := e.do("GET", "/api/nope", nil, &nf); code != 404 || nf["error"] == "" {

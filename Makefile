@@ -21,7 +21,9 @@ test:
 install: build
 	mkdir -p $(HOME)/.local/bin $(HOME)/.prq $(HOME)/Library/LaunchAgents
 	cp $(BIN) $(INSTALL)
-	sed 's|__HOME__|$(HOME)|g' launchd/com.prq.plist > $(PLIST)
+	@# The script reads PRQ_NAME from the environment. Do not pass it as a make
+	@# variable here: make would expand any dollar sign inside the name.
+	scripts/plist.sh $(PLIST)
 	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
 	launchctl bootstrap $(DOMAIN) $(PLIST)
 	@echo "prq installed; open http://$(ADDR)"

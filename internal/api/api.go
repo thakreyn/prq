@@ -16,17 +16,23 @@ import (
 
 type server struct {
 	st *store.Store
+	// defaultName is the greeting name from -name or PRQ_NAME. A name saved
+	// with PUT /api/config takes precedence.
+	defaultName string
 }
 
 // Handler returns the full HTTP handler. static holds the dashboard files
-// (index.html at its root); docs is the API.md served at /api/docs.
-func Handler(st *store.Store, static fs.FS, docs []byte) http.Handler {
-	s := &server{st: st}
+// (index.html at its root); docs is the API.md served at /api/docs; name is
+// the default greeting name, empty for none.
+func Handler(st *store.Store, static fs.FS, docs []byte, name string) http.Handler {
+	s := &server{st: st, defaultName: name}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("GET /api/config", s.getConfig)
+	mux.HandleFunc("PUT /api/config", s.putConfig)
 	mux.HandleFunc("GET /api/docs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		w.Write(docs)

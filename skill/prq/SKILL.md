@@ -1,6 +1,6 @@
 ---
 name: prq
-description: Manage Yash's local PR review queue (prq). Use when the user asks to add a PR to the queue, move a PR (picked, commented, done, dropped), change priority, see what is pending, or analyse review stats.
+description: Manage the user's local PR review queue (prq). Use when the user asks to add a PR to the queue, move a PR (picked, commented, done, dropped), change priority, see what is pending, or analyse review stats.
 ---
 
 # prq: the PR review queue
