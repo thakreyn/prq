@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -26,7 +28,14 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:7777", "listen address")
 	dbPath := flag.String("db", "~/.prq/prq.db", "SQLite database file")
 	name := flag.String("name", "", "name for the dashboard greeting (default $PRQ_NAME)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+
+	ver := version()
+	if *showVersion {
+		fmt.Println("prq", ver)
+		return
+	}
 
 	path := *dbPath
 	if path == "~" || strings.HasPrefix(path, "~/") {
@@ -58,7 +67,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Addr: *addr, Handler: api.Handler(st, static, docs.API, greeting), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: api.Handler(st, static, docs.API, greeting, ver), ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -69,7 +78,7 @@ func main() {
 		srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("prq listening on http://%s (db %s)", *addr, path)
+	log.Printf("prq %s listening on http://%s (db %s)", ver, *addr, path)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
@@ -82,4 +91,16 @@ func greetingName(flagValue, env string) string {
 		return n
 	}
 	return strings.TrimSpace(env)
+}
+
+// version is the module version Go stamped into the binary: the release tag
+// (v0.1.0) when built at one, otherwise a pseudo-version, with +dirty for
+// uncommitted changes. Builds without git information, such as go run or the
+// Docker sandbox, report "dev".
+func version() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "dev"
+	}
+	return info.Main.Version
 }

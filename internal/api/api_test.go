@@ -37,7 +37,7 @@ func newEnv(t *testing.T) *env {
 		"index.html":     {Data: []byte("<h1>prq</h1>")},
 		"analytics.html": {Data: []byte("<h1>prq analytics</h1>")},
 	}
-	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API"), "Ada"))
+	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API"), "Ada", "v1.2.3"))
 	t.Cleanup(func() { e.srv.Close(); st.Close() })
 	return e
 }
@@ -595,7 +595,7 @@ func TestConfigName(t *testing.T) {
 		}
 	}
 	// The saved name lives in the database: a fresh handler on the same store sees it.
-	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "Ada"))
+	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "Ada", "dev"))
 	defer srv.Close()
 	res, err := http.Get(srv.URL + "/api/config")
 	if err != nil {
@@ -635,7 +635,7 @@ func TestConfigName(t *testing.T) {
 
 func TestConfigWithoutName(t *testing.T) {
 	e := newEnv(t)
-	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, ""))
+	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "", "dev"))
 	defer srv.Close()
 	res, err := http.Get(srv.URL + "/api/config")
 	if err != nil {
@@ -653,8 +653,11 @@ func TestConfigWithoutName(t *testing.T) {
 
 func TestMiscEndpoints(t *testing.T) {
 	e := newEnv(t)
-	var health map[string]bool
-	if code := e.do("GET", "/api/health", nil, &health); code != 200 || !health["ok"] {
+	var health struct {
+		OK      bool   `json:"ok"`
+		Version string `json:"version"`
+	}
+	if code := e.do("GET", "/api/health", nil, &health); code != 200 || !health.OK || health.Version != "v1.2.3" {
 		t.Fatalf("health: %d %v", code, health)
 	}
 	var cfg map[string]string
