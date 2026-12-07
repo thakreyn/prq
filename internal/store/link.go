@@ -13,15 +13,11 @@ import (
 //	{host}/{group...}/{repo}/-/merge_requests/{n}   (any host, for self-hosted GitLab)
 //	bitbucket.org/{workspace}/{repo}/pull-requests/{n}
 func ParseLink(link string) (repo string, number *int64) {
-	link = strings.TrimSpace(link)
-	if !strings.Contains(link, "://") {
-		link = "https://" + link
-	}
-	u, err := url.Parse(link)
-	if err != nil {
+	u := parseURL(link)
+	if u == nil {
 		return "", nil
 	}
-	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	host := hostOf(u)
 	var segs []string
 	for _, s := range strings.Split(u.Path, "/") {
 		if s != "" {
@@ -59,4 +55,30 @@ func ParseLink(link string) (repo string, number *int64) {
 		}
 	}
 	return "", nil
+}
+
+// LinkHost returns a link's host, lower-cased and without "www.", or "" when
+// the link does not parse. Links are stored as given, often without a scheme.
+func LinkHost(link string) string {
+	u := parseURL(link)
+	if u == nil {
+		return ""
+	}
+	return hostOf(u)
+}
+
+func parseURL(link string) *url.URL {
+	link = strings.TrimSpace(link)
+	if !strings.Contains(link, "://") {
+		link = "https://" + link
+	}
+	u, err := url.Parse(link)
+	if err != nil {
+		return nil
+	}
+	return u
+}
+
+func hostOf(u *url.URL) string {
+	return strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
 }

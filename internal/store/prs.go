@@ -23,6 +23,10 @@ type PR struct {
 	UpdatedAt string   `json:"updated_at"`
 	PickedAt  *string  `json:"picked_at"`
 	ClosedAt  *string  `json:"closed_at"`
+	// Set by GitHub sync. RemoteID is GitHub's node ID for the PR.
+	RemoteID      *string `json:"remote_id"`
+	LastReviewSHA *string `json:"last_review_sha"`
+	SyncedAt      *string `json:"synced_at"`
 }
 
 var Statuses = []string{"queued", "reviewing", "waiting_on_author", "done", "dropped"}
@@ -47,6 +51,7 @@ func (e *DuplicateLinkError) Unwrap() error { return ErrConflict }
 const prSelect = `
 SELECT p.id, p.link, p.repo, p.number, p.title, p.requester, pj.name, p.priority, p.status,
        p.created_at, p.updated_at, p.picked_at, p.closed_at,
+       p.remote_id, p.last_review_sha, p.synced_at,
        coalesce((SELECT group_concat(t.name, char(31)) FROM pr_tags pt JOIN tags t ON t.id = pt.tag_id
                  WHERE pt.pr_id = p.id), '')
 FROM prs p LEFT JOIN projects pj ON pj.id = p.project_id`
@@ -57,7 +62,8 @@ func scanPR(sc interface{ Scan(...any) error }) (*PR, error) {
 	var p PR
 	var tags string
 	if err := sc.Scan(&p.ID, &p.Link, &p.Repo, &p.Number, &p.Title, &p.Requester, &p.Project,
-		&p.Priority, &p.Status, &p.CreatedAt, &p.UpdatedAt, &p.PickedAt, &p.ClosedAt, &tags); err != nil {
+		&p.Priority, &p.Status, &p.CreatedAt, &p.UpdatedAt, &p.PickedAt, &p.ClosedAt,
+		&p.RemoteID, &p.LastReviewSHA, &p.SyncedAt, &tags); err != nil {
 		return nil, err
 	}
 	p.Tags = []string{}
@@ -196,6 +202,17 @@ type NewPR struct {
 	Tags        []string `json:"tags"`
 	Priority    *int     `json:"priority"`
 	Note        string   `json:"note"`
+
+	// Set by GitHub sync only, never from the API body.
+	RemoteID *string `json:"-"`
+	// Source, when set, is recorded in the "added" event as {"source": Source}.
+	Source string `json:"-"`
+	// CreatedAt, when set, replaces now as created_at, so sync can use the
+	// time the review was requested and wait times start then, not when sync
+	// noticed. The "added" event stays at now, so agents polling
+	// GET /api/events?since= still see the add. A time in the future is
+	// clamped to now, or waits would come out negative.
+	CreatedAt string `json:"-"`
 }
 
 // CreatePR adds a PR to the queue and records an "added" event.
@@ -223,6 +240,18 @@ func (s *Store) CreatePR(in NewPR) (*PR, error) {
 	if in.Number != nil {
 		number = in.Number
 	}
+	createdAt := ""
+	if in.CreatedAt != "" {
+		t, err := ParseTime(in.CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		createdAt = t
+	}
+	var remoteID *string
+	if in.RemoteID != nil && *in.RemoteID != "" {
+		remoteID = in.RemoteID
+	}
 
 	var pr *PR
 	err := s.tx(func(tx *sql.Tx) error {
@@ -238,7 +267,21 @@ func (s *Store) CreatePR(in NewPR) (*PR, error) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if remoteID != nil {
+			err := tx.QueryRow(`SELECT id FROM prs WHERE remote_id = ?`, *remoteID).Scan(&existing)
+			if err == nil {
+				return conflict("PR %d already has remote id %s", existing, *remoteID)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		now := s.now()
+		created := now
+		// Both are TimeFormat, so comparing the strings compares the times.
+		if createdAt != "" && createdAt < now {
+			created = createdAt
+		}
 		var projectID *int64
 		if in.Project != nil && strings.TrimSpace(*in.Project) != "" {
 			id, _, err := ensureProject(tx, strings.TrimSpace(*in.Project), in.ProjectType, now)
@@ -248,9 +291,9 @@ func (s *Store) CreatePR(in NewPR) (*PR, error) {
 			projectID = &id
 		}
 		res, err := tx.Exec(`INSERT INTO prs (link, repo, number, title, requester, project_id, priority,
-			status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+			status, created_at, updated_at, remote_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
 			link, repo, number, strings.TrimSpace(in.Title), strings.TrimSpace(in.Requester),
-			projectID, priority, now, now)
+			projectID, priority, created, now, remoteID)
 		if err != nil {
 			return err
 		}
@@ -268,12 +311,23 @@ func (s *Store) CreatePR(in NewPR) (*PR, error) {
 		if pr, err = getPR(tx, id); err != nil {
 			return err
 		}
-		return addEvent(tx, id, "added", nil, nil, pr, in.Note, now)
+		var data any = pr
+		if in.Source != "" {
+			data = addedData{pr, in.Source}
+		}
+		return addEvent(tx, id, "added", nil, nil, data, in.Note, now)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return pr, nil
+}
+
+// addedData is the "added" event's data when the PR came from somewhere
+// other than a person: the PR's fields plus "source".
+type addedData struct {
+	*PR
+	Source string `json:"source"`
 }
 
 type PRFilter struct {
