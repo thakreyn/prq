@@ -54,7 +54,7 @@ PRQ_NAME="Ada Lovelace" make install
 Check that it is running:
 
 ```bash
-curl -s localhost:7777/api/health     # {"ok":true}
+curl -s localhost:7777/api/health     # {"ok":true,"version":"v0.1.0"}
 make logs                             # tails ~/.prq/prq.log
 ```
 
@@ -80,6 +80,71 @@ make build
 | `-addr` | `127.0.0.1:7777` |
 | `-db` | `~/.prq/prq.db` |
 | `-name` | `$PRQ_NAME`, or none. Default greeting name; an empty value falls back to `$PRQ_NAME`, and a name saved in the dashboard wins. |
+| `-version` | Prints the version and exits. |
+
+## Versions and releases
+
+Releases are git tags such as `v0.1.0`, with [semantic versioning](https://semver.org). Before 1.0, a minor bump (`v0.2.0`) may change the API or the database; a patch bump (`v0.1.1`) only fixes bugs. Each release on the [releases page](https://github.com/thakreyn/prq/releases) has notes on what changed, how to install and how to roll back, and prebuilt binaries for macOS and Linux.
+
+To see which version you are running:
+
+```bash
+prq -version                          # prq v0.1.0
+curl -s localhost:7777/api/health     # {"ok":true,"version":"v0.1.0"}
+```
+
+Go writes the version into the binary when it builds from git. A build at a tag reports the tag. A build between tags reports a pseudo-version such as `v0.1.1-0.20261207120000-abc123def456`, with `+dirty` if there were uncommitted changes. `go run` and builds without git report `dev`.
+
+### Installing a specific version
+
+From source, check out the tag and install as usual:
+
+```bash
+git fetch --tags
+git checkout v0.1.0
+make install
+```
+
+Or download the binary for your machine from the release: `darwin-arm64` for Apple silicon Macs, `darwin-amd64` for Intel Macs, `linux-amd64` or `linux-arm64` for Linux. macOS blocks binaries downloaded in a browser, so download with `curl -LO`, or run `xattr -d com.apple.quarantine` on the downloaded file. On a Mac set up with `make install`, replace the installed binary and restart the service:
+
+```bash
+chmod +x prq-v0.1.0-darwin-arm64
+mv prq-v0.1.0-darwin-arm64 ~/.local/bin/prq
+launchctl kickstart -k gui/$(id -u)/com.prq
+```
+
+On Linux, `chmod +x` the file, put it wherever you run prq from, and restart it.
+
+With Go, `go install github.com/thakreyn/prq@v0.1.0` builds that version into `$(go env GOBIN)` (default `~/go/bin`). It does not touch the binary that launchd runs from `~/.local/bin/prq`, so use one of the ways above for an installed service.
+
+### Rolling back
+
+Install the previous version from source or as a binary, as above. Your data stays in `~/.prq` and is not touched.
+
+Releases follow one rule for the database so that rolling back is safe: they only add to it. New columns allow empty values or have a default, and nothing is renamed or removed, so an older binary keeps working on the newer database. A release that changes the database also saves a copy of it first, named after the schema version (for example `~/.prq/prq.db.bak-v1`), and its release notes say so. If something still goes wrong after rolling back, stop prq (`make uninstall`), copy that backup over `~/.prq/prq.db`, and install the older version again. No release has changed the database yet.
+
+### Publishing a release
+
+1. Tag the commit on `main` and push the tag:
+
+   ```bash
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+2. Build the binaries from a clean checkout of the tag. `make release` refuses anything else.
+
+   ```bash
+   make release      # dist/prq-v0.1.0-{darwin,linux}-{arm64,amd64}
+   ```
+
+3. Create the release on GitHub from the tag, attach the files in `dist/`, and fill in the notes from `docs/release-notes.md`. With the GitHub CLI:
+
+   ```bash
+   gh release create v0.1.0 dist/prq-v0.1.0-* --title v0.1.0 --notes-file notes.md
+   ```
+
+Stay on `v0.x` or `v1.x`. Go only accepts a `v2` or later tag if the module path in `go.mod` ends in `/v2`.
 
 ## How a PR moves
 
@@ -161,6 +226,7 @@ web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
 LICENSE            MIT license
 docs/feature-map.md every feature and how to check it
+docs/release-notes.md template for GitHub release notes
 launchd/           plist template used by make install
 scripts/           sample data, sandbox, screenshots and checks
 skill/prq/         Claude Code skill that teaches agents the API

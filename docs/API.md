@@ -318,7 +318,7 @@ Write through the HTTP API, not the file, so every change lands in the audit log
 
 ### Other
 
-- `GET /api/health` returns `{"ok": true}`.
+- `GET /api/health` returns `{"ok": true, "version": "v0.1.0"}`. `version` is the release tag the binary was built from, a Go pseudo-version between releases, or `dev` for builds without git information (see "Versions and releases" in the README).
 - `GET /api/config` returns `{"name": "..."}`: the dashboard greeting name, empty when none is set. A name saved with `PUT` wins; otherwise it is `-name`, then `PRQ_NAME`.
 - `PUT /api/config` with `{"name": "Ada"}` saves the greeting name and returns the new config. Surrounding space is trimmed. `{"name": ""}` clears the saved name, so `-name` / `PRQ_NAME` applies again (the response shows it). At most 80 characters, no control characters; otherwise `400`. The dashboard does this when you double-click the greeting.
 - `GET /api/docs` returns this file as `text/markdown`.

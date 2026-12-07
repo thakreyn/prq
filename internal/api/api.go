@@ -24,12 +24,12 @@ type server struct {
 // Handler returns the full HTTP handler. static holds the dashboard files
 // (index.html at its root); docs is the API.md served at /api/docs; name is
 // the default greeting name, empty for none.
-func Handler(st *store.Store, static fs.FS, docs []byte, name string) http.Handler {
+func Handler(st *store.Store, static fs.FS, docs []byte, name, version string) http.Handler {
 	s := &server{st: st, defaultName: name}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
 	})
 	mux.HandleFunc("GET /api/config", s.getConfig)
 	mux.HandleFunc("PUT /api/config", s.putConfig)
