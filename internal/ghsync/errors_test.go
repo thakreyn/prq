@@ -60,6 +60,8 @@ func TestClassifyGraphQL(t *testing.T) {
 		{"not found", []gqlError{{Type: "NOT_FOUND", Message: "Could not resolve"}}, nil, CodeNoAccess},
 		{"saml message", []gqlError{{Type: "FORBIDDEN", Message: "Resource protected by organization SAML enforcement."}}, nil, CodeSSORequired},
 		{"sso header", []gqlError{{Type: "FORBIDDEN"}}, map[string]string{"X-GitHub-SSO": "partial-results; organizations=1"}, CodeSSORequired},
+		{"sso header, unrelated not found", []gqlError{{Type: "NOT_FOUND", Message: "Could not resolve"}}, map[string]string{"X-GitHub-SSO": "partial-results; organizations=1"}, CodeNoAccess},
+		{"sso header, rate limited", []gqlError{{Type: "RATE_LIMITED"}}, map[string]string{"X-GitHub-SSO": "partial-results; organizations=1"}, CodeRateLimited},
 		{"rate limited wins", []gqlError{{Type: "NOT_FOUND"}, {Type: "RATE_LIMITED"}}, nil, CodeRateLimited},
 		{"unknown", []gqlError{{Type: "SOMETHING", Message: "odd"}}, nil, CodeOffline},
 	}
@@ -275,5 +277,24 @@ func TestCheck(t *testing.T) {
 	}
 	if len(st.runs) != 0 {
 		t.Fatal("Check must not write")
+	}
+}
+
+func TestPerPRErrors(t *testing.T) {
+	cases := []struct {
+		e    gqlError
+		want bool
+	}{
+		{gqlError{Type: "NOT_FOUND", Path: []any{"nodes", 3.0}}, true},
+		{gqlError{Type: "NOT_FOUND", Path: []any{"l12", "pullRequest"}}, true},
+		{gqlError{Type: "NOT_FOUND", Path: []any{"search"}}, false},
+		{gqlError{Type: "NOT_FOUND"}, false},
+		{gqlError{Type: "FORBIDDEN", Path: []any{"l0"}}, false},
+		{gqlError{Type: "NOT_FOUND", Path: []any{"labels"}}, false},
+	}
+	for _, c := range cases {
+		if got := perPR(c.e); got != c.want {
+			t.Errorf("perPR(%+v) = %v", c.e, got)
+		}
 	}
 }

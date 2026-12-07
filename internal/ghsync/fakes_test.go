@@ -26,7 +26,7 @@ type fakeStore struct {
 
 type fakePR struct {
 	PR
-	Link, Title, Requester, CreatedAt, Source string
+	Link, Title, Requester, CreatedAt, UpdatedAt, Source string
 }
 
 type fakeMove struct {
@@ -46,7 +46,7 @@ func (f *fakeStore) put(link, repo string, number int64, status, updatedAt strin
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := number
-	p := &fakePR{PR: PR{ID: int64(len(f.prs) + 1), Repo: repo, Number: &n, Status: status, UpdatedAt: updatedAt}, Link: link, CreatedAt: updatedAt}
+	p := &fakePR{PR: PR{ID: int64(len(f.prs) + 1), Repo: repo, Number: &n, Status: status}, Link: link, CreatedAt: updatedAt, UpdatedAt: updatedAt}
 	f.prs = append(f.prs, p)
 	return p
 }
@@ -91,8 +91,8 @@ func (f *fakeStore) CreatePR(in NewPR) (*PR, error) {
 	if created == "" {
 		created = now
 	}
-	p := &fakePR{PR: PR{ID: int64(len(f.prs) + 1), Repo: in.Repo, Number: &n, Status: "queued", UpdatedAt: now, RemoteID: &rid},
-		Link: in.Link, Title: in.Title, Requester: in.Requester, CreatedAt: created, Source: in.Source}
+	p := &fakePR{PR: PR{ID: int64(len(f.prs) + 1), Repo: in.Repo, Number: &n, Status: "queued", RemoteID: &rid},
+		Link: in.Link, Title: in.Title, Requester: in.Requester, CreatedAt: created, UpdatedAt: now, Source: in.Source}
 	f.prs = append(f.prs, p)
 	return copyPR(p), nil
 }
@@ -226,12 +226,13 @@ func (g *fakeGitHub) requests() int {
 func (g *fakeGitHub) pr(id, repo string, number int64, state string) map[string]any {
 	n := map[string]any{
 		"id": id, "number": number, "url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
-		"title": "Title of " + id, "state": state, "createdAt": ago(48 * time.Hour),
+		"title": "Title of " + id, "state": state, "createdAt": ago(48 * time.Hour), "updatedAt": ago(48 * time.Hour),
 		"closedAt": nil, "mergedAt": nil,
-		"author":        map[string]any{"login": "alice"},
-		"repository":    map[string]any{"nameWithOwner": repo},
-		"latestReviews": map[string]any{"nodes": []any{}},
-		"timelineItems": map[string]any{"nodes": []any{}},
+		"author":             map[string]any{"login": "alice"},
+		"repository":         map[string]any{"nameWithOwner": repo},
+		"reviews":            map[string]any{"nodes": []any{}},
+		"viewerLatestReview": nil,
+		"timelineItems":      map[string]any{"nodes": []any{}},
 	}
 	g.mu.Lock()
 	g.nodes[id] = n
@@ -240,10 +241,26 @@ func (g *fakeGitHub) pr(id, repo string, number int64, state string) map[string]
 	return n
 }
 
+// reviewedBy adds a submitted review to reviews (which GitHub filters to
+// submitted states) and sets viewerLatestReview for the viewer's.
 func reviewedBy(n map[string]any, viewer bool, state, sha string) {
-	n["latestReviews"] = map[string]any{"nodes": []any{map[string]any{
-		"viewerDidAuthor": viewer, "state": state, "submittedAt": ago(time.Hour), "commit": map[string]any{"oid": sha},
-	}}}
+	r := map[string]any{"viewerDidAuthor": viewer, "state": state, "submittedAt": ago(time.Hour), "commit": map[string]any{"oid": sha}}
+	if state != "PENDING" {
+		nodes := n["reviews"].(map[string]any)["nodes"].([]any)
+		n["reviews"] = map[string]any{"nodes": append(nodes, r)}
+	}
+	if viewer {
+		n["viewerLatestReview"] = r
+	}
+}
+
+// closeAt marks a fake PR closed or merged at a time, as GitHub would:
+// updatedAt moves with it.
+func closeAt(n map[string]any, state, at string) {
+	n["state"], n["closedAt"], n["updatedAt"] = state, at, at
+	if state == "MERGED" {
+		n["mergedAt"] = at
+	}
 }
 
 func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {

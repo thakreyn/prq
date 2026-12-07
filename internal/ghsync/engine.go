@@ -81,8 +81,10 @@ type Engine struct {
 	token     string // cached; "" means read it on the next run
 	last      *outcome
 	next      time.Time // zero: run as soon as the loop sees it
+	notBefore time.Time // GitHub's rate-limit reset or Retry-After; nothing runs earlier
 	failures  int
 	cancelRun context.CancelFunc
+	missing   map[int64]bool // tracked PRs GitHub can't find; skipped until RunNow
 }
 
 var _ Syncer = (*Engine)(nil)
@@ -90,6 +92,7 @@ var _ Syncer = (*Engine)(nil)
 // outcome is the result of the last run, as Status reports it.
 type outcome struct {
 	err     *syncError // nil when the run succeeded
+	capped  bool       // only the first maxSearchPages of requests were read
 	at      time.Time
 	added   int
 	tracked int
@@ -105,6 +108,7 @@ func New(cfg Config) *Engine {
 		runSem:  make(chan struct{}, 1),
 		wake:    make(chan struct{}, 1),
 		enabled: enabledFrom(cfg),
+		missing: map[int64]bool{},
 	}
 	if run, err := cfg.Store.LastSyncRun(); err == nil && run != nil {
 		if at, err := time.Parse(time.RFC3339, run.FinishedAt); err == nil {
@@ -158,11 +162,25 @@ func (e *Engine) poke() {
 	}
 }
 
-// RunNow re-reads the token, syncs once and returns the new status. While
-// sync is off it only returns the status.
+// RunNow re-reads the token, syncs once and returns the new status. It
+// also asks again about PRs GitHub could not find. While sync is off, or
+// GitHub has said to wait (rate limit), it only returns the status.
 func (e *Engine) RunNow(ctx context.Context) Status {
 	e.run(ctx, true)
 	return e.Status()
+}
+
+// noteMissing remembers tracked PRs GitHub could not find, so later ticks
+// stop asking, and logs each once.
+func (e *Engine) noteMissing(ids []int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, id := range ids {
+		if id != 0 && !e.missing[id] {
+			e.missing[id] = true
+			e.cfg.Logf("github sync: GitHub can't find PR %d (deleted repo or wrong number?); skipping it until Retry", id)
+		}
+	}
 }
 
 // SetEnabled saves the choice, then wakes the loop: on runs a sync right
@@ -176,9 +194,14 @@ func (e *Engine) SetEnabled(on bool) error {
 		return err
 	}
 	e.mu.Lock()
+	if on == e.enabled {
+		// Already there: toggling must not skip a backoff or a rate limit.
+		e.mu.Unlock()
+		return nil
+	}
 	e.enabled = on
-	e.next = time.Time{}
 	e.failures = 0
+	e.next = e.notBefore // zero, or GitHub's reset time
 	if !on && e.cancelRun != nil {
 		e.cancelRun()
 	}
@@ -198,7 +221,10 @@ func (e *Engine) run(ctx context.Context, rereadToken bool) {
 	defer func() { <-e.runSem }()
 
 	e.mu.Lock()
-	if !e.enabled {
+	now := e.now()
+	// A loop tick that fires while RunNow holds the run finds next moved
+	// on by that run, and waits for it rather than syncing back to back.
+	if !e.enabled || now.Before(e.notBefore) || (!rereadToken && now.Before(e.next)) {
 		e.mu.Unlock()
 		return
 	}
@@ -206,6 +232,7 @@ func (e *Engine) run(ctx context.Context, rereadToken bool) {
 	e.cancelRun = cancel
 	if rereadToken {
 		e.token = ""
+		clear(e.missing)
 	}
 	e.mu.Unlock()
 	defer func() {
@@ -241,8 +268,11 @@ func (e *Engine) run(ctx context.Context, rereadToken bool) {
 
 	e.mu.Lock()
 	prev := e.last
-	e.last = &outcome{err: res.err, at: finished, added: res.added, tracked: res.tracked}
+	e.last = &outcome{err: res.err, capped: res.capped, at: finished, added: res.added, tracked: res.tracked}
 	e.next = e.schedule(res.err, finished)
+	if res.err != nil && res.err.code == CodeRateLimited {
+		e.notBefore = e.next
+	}
 	e.mu.Unlock()
 	e.poke()
 
@@ -250,6 +280,9 @@ func (e *Engine) run(ctx context.Context, rereadToken bool) {
 		e.cfg.Logf("github sync: %s", res.err.Error())
 	} else if res.err == nil && prev != nil && prev.err != nil {
 		e.cfg.Logf("github sync: ok again")
+	}
+	if res.capped && (prev == nil || !prev.capped) {
+		e.cfg.Logf("github sync: more than %d review requests; only the oldest %d were read", maxSearchPages*searchPageSize, maxSearchPages*searchPageSize)
 	}
 	if res.added > 0 || res.moved > 0 {
 		e.cfg.Logf("github sync: added %d, moved %d", res.added, res.moved)

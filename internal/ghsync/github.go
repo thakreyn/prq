@@ -13,7 +13,9 @@ import (
 )
 
 const (
-	searchQuery    = "is:open is:pr review-requested:@me archived:false"
+	// Oldest first, so pages stay stable while new requests arrive: they
+	// land at the end instead of shifting earlier pages.
+	searchQuery    = "is:open is:pr review-requested:@me archived:false sort:created-asc"
 	searchPageSize = 50
 	maxSearchPages = 5 // 250 open requests is far more than anyone reviews
 	nodesBatch     = 100
@@ -26,10 +28,13 @@ const (
 // moves; the request count stays the same.
 const prFragment = `
 fragment pr on PullRequest {
-  id number url title state createdAt closedAt mergedAt
+  id number url title state createdAt updatedAt closedAt mergedAt
   author { login }
   repository { nameWithOwner }
-  latestReviews(first: 100) { nodes { viewerDidAuthor state submittedAt commit { oid } } }
+  reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+    nodes { viewerDidAuthor state submittedAt commit { oid } }
+  }
+  viewerLatestReview { state submittedAt commit { oid } }
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {
     nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } }
   }
@@ -42,6 +47,7 @@ type prNode struct {
 	Title     string `json:"title"`
 	State     string `json:"state"` // OPEN, CLOSED or MERGED
 	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
 	ClosedAt  string `json:"closedAt"`
 	MergedAt  string `json:"mergedAt"`
 	Author    *struct {
@@ -50,17 +56,11 @@ type prNode struct {
 	Repository struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"repository"`
-	LatestReviews struct {
-		Nodes []struct {
-			ViewerDidAuthor bool   `json:"viewerDidAuthor"`
-			State           string `json:"state"`
-			SubmittedAt     string `json:"submittedAt"`
-			Commit          *struct {
-				OID string `json:"oid"`
-			} `json:"commit"`
-		} `json:"nodes"`
-	} `json:"latestReviews"`
-	TimelineItems struct {
+	Reviews struct {
+		Nodes []review `json:"nodes"`
+	} `json:"reviews"`
+	ViewerLatestReview *review `json:"viewerLatestReview"`
+	TimelineItems      struct {
 		Nodes []struct {
 			CreatedAt         string `json:"createdAt"`
 			RequestedReviewer *struct {
@@ -70,16 +70,36 @@ type prNode struct {
 	} `json:"timelineItems"`
 }
 
+type review struct {
+	ViewerDidAuthor bool   `json:"viewerDidAuthor"`
+	State           string `json:"state"`
+	SubmittedAt     string `json:"submittedAt"`
+	Commit          *struct {
+		OID string `json:"oid"`
+	} `json:"commit"`
+}
+
+func (r *review) sha() string {
+	if r.Commit == nil {
+		return ""
+	}
+	return r.Commit.OID
+}
+
 // viewerReview returns the head commit of the viewer's latest submitted
 // review, and whether there is one. Pending (draft) reviews do not count.
+// reviews is filtered to submitted states, so a draft never hides an
+// earlier submitted review (latestReviews keeps one entry per author and
+// would). viewerLatestReview covers a PR with more than 100 reviews.
 func (n *prNode) viewerReview() (sha string, ok bool) {
-	for _, r := range n.LatestReviews.Nodes {
-		if r.ViewerDidAuthor && r.State != "PENDING" {
-			if r.Commit != nil {
-				sha = r.Commit.OID
-			}
-			return sha, true
+	rs := n.Reviews.Nodes
+	for i := len(rs) - 1; i >= 0; i-- {
+		if rs[i].ViewerDidAuthor && rs[i].State != "PENDING" {
+			return rs[i].sha(), true
 		}
+	}
+	if r := n.ViewerLatestReview; r != nil && r.State != "" && r.State != "PENDING" {
+		return r.sha(), true
 	}
 	return "", false
 }
@@ -177,6 +197,7 @@ type client struct {
 type result struct {
 	data          map[string]json.RawMessage
 	partial       *syncError // GraphQL errors that came with data
+	missing       []gqlError // per-PR NOT_FOUND errors, see perPR
 	rateRemaining *int
 }
 
@@ -217,7 +238,18 @@ func (c *client) do(ctx context.Context, r request) (*result, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&body); err != nil {
 		return res, &syncError{code: CodeOffline, detail: "unreadable response from GitHub"}
 	}
-	gerr := classifyGraphQL(body.Errors, resp.Header, c.now())
+	var global []gqlError
+	for _, e := range body.Errors {
+		if perPR(e) {
+			res.missing = append(res.missing, e)
+		} else {
+			global = append(global, e)
+		}
+	}
+	gerr := classifyGraphQL(global, resp.Header, c.now())
+	if len(body.Data) == 0 && len(body.Errors) > 0 && gerr == nil {
+		gerr = classifyGraphQL(body.Errors, resp.Header, c.now())
+	}
 	if len(body.Data) == 0 {
 		if gerr == nil {
 			gerr = &syncError{code: CodeOffline, detail: "empty response from GitHub"}

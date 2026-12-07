@@ -2,6 +2,7 @@ package ghsync
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -150,5 +151,45 @@ func TestLoopTicksAndStatusIsConcurrencySafe(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Start did not return after cancel")
+	}
+}
+
+func TestTogglingDoesNotBypassRateLimit(t *testing.T) {
+	e, _, gh, _ := newEngine(t)
+	reset := time.Now().Add(time.Hour)
+	gh.fail = func(w http.ResponseWriter) bool {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return true
+	}
+	e.RunNow(context.Background())
+	n := gh.requests()
+	// Already on: a no-op that keeps the schedule.
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.Status(); s.NextRun == nil || *s.NextRun < reset.Add(-time.Minute).UTC().Format(time.RFC3339) {
+		t.Fatalf("next run moved: %+v", s)
+	}
+	// Off and on again, then Retry: still waits for GitHub's time.
+	e.SetEnabled(false)
+	e.SetEnabled(true)
+	e.RunNow(context.Background())
+	e.run(context.Background(), false)
+	if gh.requests() != n {
+		t.Fatalf("%d requests during the rate limit", gh.requests()-n)
+	}
+	if s := e.Status(); s.Code != CodeRateLimited || s.NextRun == nil || *s.NextRun < reset.Add(-time.Minute).UTC().Format(time.RFC3339) {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+func TestLoopTickAfterRunNowWaits(t *testing.T) {
+	e, _, gh, _ := newEngine(t)
+	e.RunNow(context.Background())
+	// A loop tick that was due before RunNow finished finds next moved on.
+	e.run(context.Background(), false)
+	if gh.requests() != 1 {
+		t.Fatalf("%d requests, want 1: the tick ran back to back", gh.requests())
 	}
 }

@@ -36,6 +36,9 @@ func (e *Engine) Status() Status {
 	}
 	st.Code, st.Message, st.Fix = describe(e.last.err, now, next, e.cfg.Token != "")
 	st.State = stateOf(st.Code)
+	if e.last.capped && st.Code == CodeOK {
+		st.Message = fmt.Sprintf("Up to date with GitHub, but only the oldest %d review requests were read.", maxSearchPages*searchPageSize)
+	}
 	return st
 }
 

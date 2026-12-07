@@ -12,10 +12,9 @@ type PR struct {
 	Repo          string // owner/name as stored
 	Number        *int64
 	Status        string
-	UpdatedAt     string  // store.TimeFormat
 	RemoteID      *string // GitHub node ID
 	LastReviewSHA *string // head commit of the user's latest review
-	SyncedAt      *string // store.TimeFormat; GitHub snapshot last acted on
+	SyncedAt      *string // store.TimeFormat; a GitHub time, see Engine.update
 }
 
 // NewPR is a PR to add from GitHub. It maps onto store.NewPR with Repo,

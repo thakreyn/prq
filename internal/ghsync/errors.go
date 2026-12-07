@@ -115,7 +115,7 @@ func classifyGraphQL(errs []gqlError, h http.Header, now time.Time) *syncError {
 		switch {
 		case e.Type == "RATE_LIMITED":
 			se = &syncError{code: CodeRateLimited, detail: "GraphQL rate limit", retryAt: retryAt(h, now)}
-		case h.Get("X-GitHub-SSO") != "" || strings.Contains(e.Message, "SAML"):
+		case strings.Contains(e.Message, "SAML") || (e.Type == "FORBIDDEN" && h.Get("X-GitHub-SSO") != ""):
 			se = &syncError{code: CodeSSORequired, detail: "organization requires SSO authorization", fixURL: ssoURL(h.Get("X-GitHub-SSO"))}
 		case e.Type == "FORBIDDEN" || e.Type == "NOT_FOUND":
 			se = &syncError{code: CodeNoAccess, detail: "GitHub: " + e.Message}
@@ -127,4 +127,29 @@ func classifyGraphQL(errs []gqlError, h http.Header, now time.Time) *syncError {
 		}
 	}
 	return worst
+}
+
+// perPR reports whether a GraphQL error is about one tracked PR that
+// GitHub cannot find: a node ID or owner/name/number lookup in a deleted
+// repo, or a mistyped number. That is the PR's problem, not the token's,
+// so it must not pin the whole status to no_access.
+func perPR(e gqlError) bool {
+	if e.Type != "NOT_FOUND" || len(e.Path) == 0 {
+		return false
+	}
+	top, _ := e.Path[0].(string)
+	return top == "nodes" || isLookupAlias(top)
+}
+
+// isLookupAlias matches the l0, l1, ... aliases request.build gives lookups.
+func isLookupAlias(s string) bool {
+	if len(s) < 2 || s[0] != 'l' {
+		return false
+	}
+	for _, c := range s[1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
