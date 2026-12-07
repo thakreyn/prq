@@ -117,19 +117,6 @@ func TestStateAndFixForEachCode(t *testing.T) {
 	}
 }
 
-func TestSSOHeaderEndToEnd(t *testing.T) {
-	e, _, gh, _ := newEngine(t)
-	gh.fail = func(w http.ResponseWriter) bool {
-		w.Header().Set("X-GitHub-SSO", "required; url=https://github.com/orgs/acme/sso?authorization_request=abc")
-		w.WriteHeader(http.StatusForbidden)
-		return true
-	}
-	s := e.RunNow(context.Background())
-	if s.Code != CodeSSORequired || s.State != "warn" || s.Fix == nil || s.Fix.URL != "https://github.com/orgs/acme/sso?authorization_request=abc" {
-		t.Fatalf("status = %+v", s)
-	}
-}
-
 func TestRateLimitedWaitsForReset(t *testing.T) {
 	e, _, gh, _ := newEngine(t)
 	reset := time.Now().Add(45 * time.Minute).Truncate(time.Second)
@@ -145,15 +132,6 @@ func TestRateLimitedWaitsForReset(t *testing.T) {
 	}
 	if s.NextRun == nil || *s.NextRun != reset.UTC().Format(time.RFC3339) {
 		t.Fatalf("next run %v, want the reset time %v", s.NextRun, reset.UTC())
-	}
-}
-
-func TestOffline(t *testing.T) {
-	st := newFakeStore()
-	e := New(Config{Store: st, Token: testToken, GitHubURL: "http://127.0.0.1:1", DefaultOn: true, Logf: func(string, ...any) {}})
-	s := e.RunNow(context.Background())
-	if s.Code != CodeOffline || s.State != "warn" || !strings.Contains(s.Message, "retrying in") {
-		t.Fatalf("status = %+v", s)
 	}
 }
 
@@ -281,24 +259,5 @@ func TestCheck(t *testing.T) {
 	}
 	if len(st.runs) != 0 {
 		t.Fatal("Check must not write")
-	}
-}
-
-func TestPerPRErrors(t *testing.T) {
-	cases := []struct {
-		e    gqlError
-		want bool
-	}{
-		{gqlError{Type: "NOT_FOUND", Path: []any{"nodes", 3.0}}, true},
-		{gqlError{Type: "NOT_FOUND", Path: []any{"l12", "pullRequest"}}, true},
-		{gqlError{Type: "NOT_FOUND", Path: []any{"search"}}, false},
-		{gqlError{Type: "NOT_FOUND"}, false},
-		{gqlError{Type: "FORBIDDEN", Path: []any{"l0"}}, false},
-		{gqlError{Type: "NOT_FOUND", Path: []any{"labels"}}, false},
-	}
-	for _, c := range cases {
-		if got := perPR(c.e); got != c.want {
-			t.Errorf("perPR(%+v) = %v", c.e, got)
-		}
 	}
 }

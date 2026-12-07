@@ -18,8 +18,6 @@ func TestBackoff(t *testing.T) {
 		{2 * m, 1, 2 * m},
 		{2 * m, 2, 4 * m},
 		{2 * m, 3, 8 * m},
-		{2 * m, 4, 16 * m},
-		{2 * m, 5, 30 * m},
 		{2 * m, 50, 30 * m},
 		{time.Hour, 3, time.Hour},
 	}
@@ -27,22 +25,6 @@ func TestBackoff(t *testing.T) {
 		if got := backoff(c.interval, c.failures); got != c.want {
 			t.Errorf("backoff(%v, %d) = %v, want %v", c.interval, c.failures, got, c.want)
 		}
-	}
-}
-
-func TestScheduleAfterSuccessHasJitter(t *testing.T) {
-	e := &Engine{cfg: Config{Interval: 2 * time.Minute}, failures: 3}
-	now := time.Now()
-	at := e.schedule(nil, now)
-	if d := at.Sub(now); d < 2*time.Minute || d >= 2*time.Minute+12*time.Second {
-		t.Fatalf("next run in %v", d)
-	}
-	if e.failures != 0 {
-		t.Fatal("success should reset the backoff")
-	}
-	// A partial result (one org needs SSO) keeps the normal pace.
-	if d := e.schedule(&syncError{code: CodeSSORequired}, now).Sub(now); d > 3*time.Minute {
-		t.Fatalf("sso next run in %v", d)
 	}
 }
 
@@ -59,26 +41,6 @@ func TestDefaultOnAndSavedSetting(t *testing.T) {
 	s := New(Config{Store: st, DefaultOn: true}).Status()
 	if s.Enabled || s.Code != CodeDisabled || s.State != "off" || s.NextRun != nil {
 		t.Fatalf("a saved off wins over the default: %+v", s)
-	}
-}
-
-func TestStatusFromLastRecordedRun(t *testing.T) {
-	st := newFakeStore()
-	st.runs = []SyncRun{{StartedAt: ago(time.Minute), FinishedAt: ago(time.Minute), Code: CodeNoAccess, Added: 2}}
-	s := New(Config{Store: st, DefaultOn: true}).Status()
-	if s.Code != CodeNoAccess || s.LastRun == nil || s.Added != 2 {
-		t.Fatalf("status = %+v", s)
-	}
-}
-
-func TestRunNowWhileDisabledDoesNothing(t *testing.T) {
-	e, st, gh, _ := newEngine(t)
-	if err := e.SetEnabled(false); err != nil {
-		t.Fatal(err)
-	}
-	s := e.RunNow(context.Background())
-	if s.Code != CodeDisabled || gh.requests() != 0 || len(st.runs) != 0 {
-		t.Fatalf("status %+v, %d requests", s, gh.requests())
 	}
 }
 

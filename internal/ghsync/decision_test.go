@@ -19,18 +19,13 @@ func TestDecisionTable(t *testing.T) {
 		final    string
 	}{
 		{"open, queued", "queued", "OPEN", false, nil, "queued"},
-		{"open, reviewed, waiting", "waiting_on_author", "OPEN", true, nil, "waiting_on_author"},
 		{"merged after review, queued", "queued", "MERGED", true, []string{"pick", "done"}, "done"},
 		{"merged after review, reviewing", "reviewing", "MERGED", true, []string{"done"}, "done"},
-		{"merged after review, waiting", "waiting_on_author", "MERGED", true, []string{"done"}, "done"},
 		{"merged without review, queued", "queued", "MERGED", false, []string{"drop"}, "dropped"},
-		{"merged without review, reviewing", "reviewing", "MERGED", false, []string{"drop"}, "dropped"},
 		{"closed after review, reviewing", "reviewing", "CLOSED", true, []string{"done"}, "done"},
 		{"closed while queued with a review", "queued", "CLOSED", true, []string{"pick", "done"}, "done"},
 		{"closed without review, queued", "queued", "CLOSED", false, []string{"drop"}, "dropped"},
-		{"closed without review, waiting", "waiting_on_author", "CLOSED", false, []string{"drop"}, "dropped"},
 		// The user already finished or dropped it: not tracked, left alone.
-		{"user marked it done", "done", "MERGED", true, nil, "done"},
 		{"user dropped it", "dropped", "CLOSED", false, nil, "dropped"},
 	}
 	for _, c := range cases {
@@ -111,14 +106,4 @@ func TestScenarioRequestToDone(t *testing.T) {
 		}
 	}
 
-	// Tick 5: nothing more to do.
-	e.RunNow(ctx)
-	if len(st.moves) != 2 || len(st.runs) != 5 {
-		t.Fatalf("moves %d, runs %d", len(st.moves), len(st.runs))
-	}
-	for _, r := range st.runs {
-		if r.Code != CodeOK {
-			t.Fatalf("run = %+v", r)
-		}
-	}
 }

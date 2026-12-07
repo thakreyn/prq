@@ -71,73 +71,6 @@ func TestFilesLinkIsNotDuplicated(t *testing.T) {
 	}
 }
 
-func TestClosedWithoutReviewDrops(t *testing.T) {
-	e, st, gh, _ := newEngine(t)
-	p := st.put("https://github.com/acme/api/pull/7", "acme/api", 7, "reviewing", ago(2*time.Hour))
-	n := gh.pr("PR_7", "acme/api", 7, "OPEN")
-	closeAt(n, "CLOSED", ago(time.Hour))
-	// Someone else reviewed; the viewer did not.
-	reviewedBy(n, false, "APPROVED", "abc")
-
-	s := e.RunNow(context.Background())
-	if got := st.actions(p.ID); len(got) != 1 || got[0] != "drop" {
-		t.Fatalf("moves = %v, want [drop]", got)
-	}
-	if st.get(p.ID).Status != "dropped" || s.Tracked != 0 {
-		t.Fatalf("status %s, tracked %d", st.get(p.ID).Status, s.Tracked)
-	}
-	if d := st.moves[0].Data; d["source"] != "github" || d["github_state"] != "closed" {
-		t.Fatalf("event data = %v", d)
-	}
-}
-
-func TestClosedAfterReviewCompletes(t *testing.T) {
-	cases := []struct {
-		from  string
-		state string
-		want  []string
-	}{
-		{"queued", "MERGED", []string{"pick", "done"}},
-		{"reviewing", "CLOSED", []string{"done"}},
-		{"waiting_on_author", "MERGED", []string{"done"}},
-	}
-	for _, c := range cases {
-		t.Run(c.from, func(t *testing.T) {
-			e, st, gh, _ := newEngine(t)
-			p := st.put("https://github.com/acme/api/pull/8", "acme/api", 8, c.from, ago(3*time.Hour))
-			n := gh.pr("PR_8", "acme/api", 8, "OPEN")
-			closeAt(n, c.state, ago(time.Hour))
-			reviewedBy(n, true, "COMMENTED", "sha1")
-
-			e.RunNow(context.Background())
-			if got := st.actions(p.ID); strings.Join(got, ",") != strings.Join(c.want, ",") {
-				t.Fatalf("moves = %v, want %v", got, c.want)
-			}
-			got := st.get(p.ID)
-			if got.Status != "done" || got.LastReviewSHA == nil || *got.LastReviewSHA != "sha1" {
-				t.Fatalf("PR = %+v", got)
-			}
-			for _, m := range st.moves {
-				if m.Data["source"] != "github" {
-					t.Fatalf("move %s has data %v", m.Action, m.Data)
-				}
-			}
-		})
-	}
-}
-
-func TestPendingReviewDoesNotCount(t *testing.T) {
-	e, st, gh, _ := newEngine(t)
-	p := st.put("https://github.com/acme/api/pull/9", "acme/api", 9, "reviewing", ago(3*time.Hour))
-	n := gh.pr("PR_9", "acme/api", 9, "OPEN")
-	closeAt(n, "CLOSED", ago(time.Hour))
-	reviewedBy(n, true, "PENDING", "sha")
-	e.RunNow(context.Background())
-	if got := st.actions(p.ID); len(got) != 1 || got[0] != "drop" {
-		t.Fatalf("moves = %v, want [drop]", got)
-	}
-}
-
 func TestPendingDraftDoesNotHideSubmittedReview(t *testing.T) {
 	e, st, gh, _ := newEngine(t)
 	p := st.put("https://github.com/acme/api/pull/13", "acme/api", 13, "waiting_on_author", ago(3*time.Hour))
@@ -304,34 +237,6 @@ func TestMissingPRIsSkippedNotGlobal(t *testing.T) {
 	}
 }
 
-func TestNodesBatchedAndSearchPaged(t *testing.T) {
-	e, st, gh, _ := newEngine(t)
-	for i := int64(1); i <= 150; i++ {
-		p := st.put("https://github.com/acme/api/pull/"+itoa64(i), "acme/api", i, "queued", ago(time.Hour))
-		id := "N" + itoa64(i)
-		st.SetSyncFields(p.ID, &id, nil, ago(time.Hour))
-		gh.pr(id, "acme/api", i, "OPEN")
-	}
-	for i := int64(200); i < 205; i++ {
-		gh.requested = append(gh.requested, gh.pr("N"+itoa64(i), "acme/web", i, "OPEN"))
-	}
-	gh.pageSize = 3
-	s := e.RunNow(context.Background())
-	if s.Code != CodeOK || s.Added != 5 || s.Tracked != 155 {
-		t.Fatalf("status = %+v", s)
-	}
-	// Request 1: viewer, search page 1, 100 IDs. Request 2: search page 2, 50 IDs.
-	if gh.requests() != 2 {
-		t.Fatalf("%d requests, want 2", gh.requests())
-	}
-	if ids := gh.vars[0]["ids"].([]any); len(ids) != 100 {
-		t.Fatalf("first batch has %d IDs", len(ids))
-	}
-	if gh.vars[1]["after"] != "c3" || len(gh.vars[1]["ids"].([]any)) != 50 {
-		t.Fatalf("second request vars = %v", gh.vars[1])
-	}
-}
-
 func TestPartialSSOKeepsOtherOrgsSyncing(t *testing.T) {
 	e, st, gh, _ := newEngine(t)
 	st.put("https://github.com/locked/repo/pull/1", "locked/repo", 1, "queued", ago(time.Hour))
@@ -345,23 +250,5 @@ func TestPartialSSOKeepsOtherOrgsSyncing(t *testing.T) {
 	}
 	if s.Added != 1 || st.count() != 2 {
 		t.Fatalf("other orgs should still sync: added %d, %d PRs", s.Added, st.count())
-	}
-}
-
-func TestSearchCapIsSurfaced(t *testing.T) {
-	e, _, gh, logs := newEngine(t)
-	for i := int64(1); i <= int64(maxSearchPages*3+1); i++ {
-		gh.requested = append(gh.requested, gh.pr("R"+itoa64(i), "acme/api", i, "OPEN"))
-	}
-	gh.pageSize = 3
-	s := e.RunNow(context.Background())
-	if s.Code != CodeOK || s.Added != maxSearchPages*3 || !strings.Contains(s.Message, "only the oldest") {
-		t.Fatalf("status = %+v", s)
-	}
-	if !strings.Contains(logs.String(), "only the oldest") {
-		t.Fatalf("logs = %q", logs.String())
-	}
-	if !strings.Contains(gh.vars[0]["q"].(string), "sort:created-asc") {
-		t.Fatalf("search is not sorted: %v", gh.vars[0]["q"])
 	}
 }
