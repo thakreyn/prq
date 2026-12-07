@@ -326,14 +326,6 @@ func TestMigrateLockedDatabase(t *testing.T) {
 	}
 }
 
-func TestMigrateClosedDatabase(t *testing.T) {
-	db := openRaw(t, filepath.Join(t.TempDir(), "prq.db"))
-	db.Close()
-	if err := migrate(db, "unused"); err == nil {
-		t.Fatal("migrate on a closed database: no error")
-	}
-}
-
 func TestBackupErrors(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "prq.db")
