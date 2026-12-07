@@ -1,0 +1,366 @@
+package ghsync
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/thakreyn/prq/internal/store"
+)
+
+// fakeStore is an in-memory Store with the same state machine and errors
+// as internal/store.
+type fakeStore struct {
+	mu       sync.Mutex
+	prs      []*fakePR
+	moves    []fakeMove
+	settings map[string]string
+	runs     []SyncRun
+	syncSets int
+}
+
+type fakePR struct {
+	PR
+	Link, Title, Requester, CreatedAt, Source string
+}
+
+type fakeMove struct {
+	ID     int64
+	Action string
+	Data   map[string]any
+}
+
+func newFakeStore() *fakeStore { return &fakeStore{settings: map[string]string{}} }
+
+func nowStr() string { return time.Now().UTC().Format(store.TimeFormat) }
+
+func ago(d time.Duration) string { return time.Now().Add(-d).UTC().Format(store.TimeFormat) }
+
+// put adds a PR as if the user had added it by hand.
+func (f *fakeStore) put(link, repo string, number int64, status, updatedAt string) *fakePR {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := number
+	p := &fakePR{PR: PR{ID: int64(len(f.prs) + 1), Repo: repo, Number: &n, Status: status, UpdatedAt: updatedAt}, Link: link, CreatedAt: updatedAt}
+	f.prs = append(f.prs, p)
+	return p
+}
+
+func (f *fakeStore) get(id int64) fakePR {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return *f.prs[id-1]
+}
+
+func (f *fakeStore) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.prs)
+}
+
+func (f *fakeStore) actions(id int64) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, m := range f.moves {
+		if m.ID == id {
+			out = append(out, m.Action)
+		}
+	}
+	return out
+}
+
+func copyPR(p *fakePR) *PR { c := p.PR; return &c }
+
+func (f *fakeStore) CreatePR(in NewPR) (*PR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.prs {
+		if p.Link == in.Link {
+			return nil, fmt.Errorf("%w: duplicate link", store.ErrConflict)
+		}
+	}
+	n, rid := in.Number, in.RemoteID
+	now := nowStr()
+	created := in.CreatedAt
+	if created == "" {
+		created = now
+	}
+	p := &fakePR{PR: PR{ID: int64(len(f.prs) + 1), Repo: in.Repo, Number: &n, Status: "queued", UpdatedAt: now, RemoteID: &rid},
+		Link: in.Link, Title: in.Title, Requester: in.Requester, CreatedAt: created, Source: in.Source}
+	f.prs = append(f.prs, p)
+	return copyPR(p), nil
+}
+
+var fakeMoves = map[string]struct {
+	from []string
+	to   string
+}{
+	"pick":    {[]string{"queued"}, "reviewing"},
+	"comment": {[]string{"reviewing"}, "waiting_on_author"},
+	"resume":  {[]string{"waiting_on_author"}, "reviewing"},
+	"done":    {[]string{"reviewing", "waiting_on_author"}, "done"},
+	"drop":    {[]string{"queued", "reviewing", "waiting_on_author"}, "dropped"},
+	"reopen":  {[]string{"done", "dropped"}, "queued"},
+}
+
+func (f *fakeStore) MoveWithData(id int64, action, note string, data map[string]any) (*PR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if id < 1 || int(id) > len(f.prs) {
+		return nil, fmt.Errorf("%w: PR", store.ErrNotFound)
+	}
+	p := f.prs[id-1]
+	m := fakeMoves[action]
+	ok := false
+	for _, s := range m.from {
+		ok = ok || s == p.Status
+	}
+	if !ok {
+		return nil, fmt.Errorf("%w: cannot %s a PR that is %s", store.ErrConflict, action, p.Status)
+	}
+	p.Status, p.UpdatedAt = m.to, nowStr()
+	f.moves = append(f.moves, fakeMove{id, action, data})
+	return copyPR(p), nil
+}
+
+func (f *fakeStore) FindByRepoNumber(host, repo string, number int64) (*PR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.prs {
+		if strings.Contains(p.Link, host) && strings.EqualFold(p.Repo, repo) && p.Number != nil && *p.Number == number {
+			return copyPR(p), nil
+		}
+	}
+	return nil, fmt.Errorf("%w: PR", store.ErrNotFound)
+}
+
+func (f *fakeStore) ListTrackedGitHub() ([]*PR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*PR
+	for _, p := range f.prs {
+		if strings.Contains(p.Link, "github.com") && (p.Status == "queued" || p.Status == "reviewing" || p.Status == "waiting_on_author") {
+			out = append(out, copyPR(p))
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) SetSyncFields(id int64, remoteID, lastReviewSHA *string, syncedAt string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.prs[id-1]
+	p.RemoteID, p.LastReviewSHA, p.SyncedAt = remoteID, lastReviewSHA, &syncedAt
+	f.syncSets++
+	return nil
+}
+
+func (f *fakeStore) RecordSyncRun(r SyncRun) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs = append(f.runs, r)
+	return nil
+}
+
+func (f *fakeStore) LastSyncRun() (*SyncRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.runs) == 0 {
+		return nil, nil
+	}
+	r := f.runs[len(f.runs)-1]
+	return &r, nil
+}
+
+func (f *fakeStore) Setting(key string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.settings[key], nil
+}
+
+func (f *fakeStore) SetSetting(key, value string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settings[key] = value
+	return nil
+}
+
+// fakeGitHub answers the GraphQL queries ghsync sends from canned PRs.
+type fakeGitHub struct {
+	mu        sync.Mutex
+	token     string // the only token it accepts
+	viewer    string
+	requested []map[string]any          // search results, one page unless pageSize is set
+	pageSize  int                       // >0 splits search into pages
+	nodes     map[string]map[string]any // by node ID
+	repos     map[string]map[string]any // by "owner/name#number"
+	fail      func(w http.ResponseWriter) bool
+	partial   []gqlError  // errors sent alongside data
+	header    http.Header // extra response headers
+	onRequest func()      // runs before answering, e.g. to move a PR mid-fetch
+	queries   []string
+	vars      []map[string]any
+	hits      chan struct{}
+}
+
+func newFakeGitHub(t *testing.T, token string) (*fakeGitHub, *httptest.Server) {
+	g := &fakeGitHub{token: token, viewer: "me", nodes: map[string]map[string]any{}, repos: map[string]map[string]any{}, hits: make(chan struct{}, 100)}
+	srv := httptest.NewServer(http.HandlerFunc(g.serve))
+	t.Cleanup(srv.Close)
+	return g, srv
+}
+
+func (g *fakeGitHub) requests() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.queries)
+}
+
+// pr adds an open, closed or merged PR known to GitHub and returns its node.
+func (g *fakeGitHub) pr(id, repo string, number int64, state string) map[string]any {
+	n := map[string]any{
+		"id": id, "number": number, "url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+		"title": "Title of " + id, "state": state, "createdAt": ago(48 * time.Hour),
+		"closedAt": nil, "mergedAt": nil,
+		"author":        map[string]any{"login": "alice"},
+		"repository":    map[string]any{"nameWithOwner": repo},
+		"latestReviews": map[string]any{"nodes": []any{}},
+		"timelineItems": map[string]any{"nodes": []any{}},
+	}
+	g.mu.Lock()
+	g.nodes[id] = n
+	g.repos[fmt.Sprintf("%s#%d", repo, number)] = n
+	g.mu.Unlock()
+	return n
+}
+
+func reviewedBy(n map[string]any, viewer bool, state, sha string) {
+	n["latestReviews"] = map[string]any{"nodes": []any{map[string]any{
+		"viewerDidAuthor": viewer, "state": state, "submittedAt": ago(time.Hour), "commit": map[string]any{"oid": sha},
+	}}}
+}
+
+func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	select {
+	case g.hits <- struct{}{}:
+	default:
+	}
+	if r.URL.Path != "/graphql" || r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
+	}
+	var body struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	g.mu.Lock()
+	g.queries = append(g.queries, body.Query)
+	g.vars = append(g.vars, body.Variables)
+	hook, fail := g.onRequest, g.fail
+	g.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if fail != nil && fail(w) {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if r.Header.Get("Authorization") != "bearer "+g.token {
+		// Echo the header back, as a hostile or buggy server might, to
+		// prove ghsync never passes response bodies on.
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprintf(w, `{"message":"Bad credentials","got":%q}`, r.Header.Get("Authorization"))
+		return
+	}
+	data := map[string]any{}
+	if strings.Contains(body.Query, "viewer {") {
+		data["viewer"] = map[string]any{"login": g.viewer}
+		data["rateLimit"] = map[string]any{"remaining": 4990, "resetAt": nowStr()}
+	}
+	if strings.Contains(body.Query, "search(") {
+		start := 0
+		if a, ok := body.Variables["after"].(string); ok {
+			fmt.Sscanf(a, "c%d", &start)
+		}
+		end := len(g.requested)
+		if g.pageSize > 0 && start+g.pageSize < end {
+			end = start + g.pageSize
+		}
+		nodes := make([]any, 0)
+		for _, n := range g.requested[start:end] {
+			nodes = append(nodes, n)
+		}
+		data["search"] = map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": end < len(g.requested), "endCursor": fmt.Sprintf("c%d", end)},
+			"nodes":    nodes,
+		}
+	}
+	if ids, ok := body.Variables["ids"].([]any); ok {
+		out := make([]any, len(ids))
+		for i, id := range ids {
+			if n, ok := g.nodes[id.(string)]; ok {
+				out[i] = n
+			}
+		}
+		data["nodes"] = out
+	}
+	for i := 0; ; i++ {
+		o, ok := body.Variables[fmt.Sprintf("o%d", i)]
+		if !ok {
+			break
+		}
+		key := fmt.Sprintf("%s/%s#%v", o, body.Variables[fmt.Sprintf("n%d", i)], body.Variables[fmt.Sprintf("p%d", i)])
+		var pr any
+		if n, ok := g.repos[key]; ok {
+			pr = n
+		}
+		data[fmt.Sprintf("l%d", i)] = map[string]any{"pullRequest": pr}
+	}
+	for k, v := range g.header {
+		w.Header()[k] = v
+	}
+	w.Header().Set("X-RateLimit-Remaining", "4990")
+	resp := map[string]any{"data": data}
+	if len(g.partial) > 0 {
+		resp["errors"] = g.partial
+	}
+	json.NewEncoder(w).Encode(resp)
+}
+
+// logBuf collects Logf output.
+type logBuf struct {
+	mu   sync.Mutex
+	logs []string
+}
+
+func (l *logBuf) logf(format string, a ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.logs = append(l.logs, fmt.Sprintf(format, a...))
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.logs, "\n")
+}
+
+const testToken = "ghp_TESTTOKENdoNotLeak123"
+
+// newEngine wires an Engine to a fake store and fake GitHub, enabled.
+func newEngine(t *testing.T) (*Engine, *fakeStore, *fakeGitHub, *logBuf) {
+	t.Helper()
+	st := newFakeStore()
+	gh, srv := newFakeGitHub(t, testToken)
+	logs := &logBuf{}
+	e := New(Config{Store: st, Token: testToken, GitHubURL: srv.URL, DefaultOn: true, Logf: logs.logf, Interval: time.Minute})
+	return e, st, gh, logs
+}
