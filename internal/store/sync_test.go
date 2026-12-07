@@ -300,3 +300,126 @@ func TestSyncRuns(t *testing.T) {
 		t.Fatalf("last run: %+v, %v", r, err)
 	}
 }
+
+// TestSyncMethodsOnClosedStore covers the database error paths: every new
+// method returns the error rather than a zero value or a panic.
+func TestSyncMethodsOnClosedStore(t *testing.T) {
+	st := newStore(t)
+	st.Close()
+	if _, err := st.FindByRepoNumber("github.com", "acme/shop", 1); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("FindByRepoNumber: %v", err)
+	}
+	if _, err := st.ListTrackedGitHub(); err == nil {
+		t.Error("ListTrackedGitHub: no error")
+	}
+	if err := st.SetSyncFields(1, ptr("PR_1"), nil, ""); err == nil {
+		t.Error("SetSyncFields: no error")
+	}
+	if err := st.RecordSyncRun(SyncRun{Code: "ok"}); err == nil {
+		t.Error("RecordSyncRun: no error")
+	}
+	if r, err := st.LastSyncRun(); err == nil || r != nil {
+		t.Errorf("LastSyncRun: %v, %v", r, err)
+	}
+	if _, err := st.MoveWithData(1, "pick", "", map[string]any{"source": "github"}); err == nil {
+		t.Error("MoveWithData: no error")
+	}
+	if _, err := st.CreatePR(NewPR{Link: "https://github.com/acme/shop/pull/1", RemoteID: ptr("PR_1")}); err == nil {
+		t.Error("CreatePR: no error")
+	}
+}
+
+func TestSetSyncFieldsBadTime(t *testing.T) {
+	st := newStore(t)
+	pr := mustCreate(t, st, NewPR{Link: "https://github.com/acme/shop/pull/1"})
+	if err := st.SetSyncFields(pr.ID, ptr("PR_1"), nil, "now"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad synced_at: %v, want ErrInvalid", err)
+	}
+	// Nothing is written when the time is bad.
+	if got, _ := st.GetPR(pr.ID); got.RemoteID != nil {
+		t.Fatalf("remote_id written despite the error: %v", *got.RemoteID)
+	}
+	// Any RFC 3339 time is stored in TimeFormat.
+	if err := st.SetSyncFields(pr.ID, nil, nil, "2026-10-28T14:00:00+02:00"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.GetPR(pr.ID); *got.SyncedAt != "2026-10-28T12:00:00Z" {
+		t.Fatalf("synced_at = %s", *got.SyncedAt)
+	}
+}
+
+func TestMoveWithDataErrors(t *testing.T) {
+	st := newStore(t)
+	pr := mustCreate(t, st, NewPR{Link: "https://github.com/acme/shop/pull/1"})
+	if _, err := st.MoveWithData(pr.ID, "merge", "", nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown action: %v, want ErrNotFound", err)
+	}
+	if _, err := st.MoveWithData(999, "pick", "", map[string]any{"source": "github"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing PR: %v, want ErrNotFound", err)
+	}
+	// A failed move writes no event.
+	if _, err := st.MoveWithData(pr.ID, "done", "", map[string]any{"source": "github"}); !errors.Is(err, ErrConflict) {
+		t.Errorf("queued to done: %v, want ErrConflict", err)
+	}
+	if evs, _ := st.ListEvents(EventFilter{PRID: pr.ID}); len(evs) != 1 {
+		t.Errorf("events after failed moves = %d, want 1 (added)", len(evs))
+	}
+	// An empty, non-nil map is stored as {} too.
+	if _, err := st.MoveWithData(pr.ID, "pick", "", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := eventData(t, st, pr.ID, "picked"); len(d) != 0 {
+		t.Errorf("empty map stored as %v", d)
+	}
+}
+
+func TestPickNextStoresEmptyData(t *testing.T) {
+	st := newStore(t)
+	pr := mustCreate(t, st, NewPR{Link: "https://github.com/acme/shop/pull/1"})
+	got, err := st.PickNext("", "")
+	if err != nil || got.ID != pr.ID || got.Status != "reviewing" {
+		t.Fatalf("PickNext: %+v, %v", got, err)
+	}
+	if d := eventData(t, st, pr.ID, "picked"); len(d) != 0 {
+		t.Fatalf("PickNext event data = %v, want {}", d)
+	}
+}
+
+func TestCreatePRValidation(t *testing.T) {
+	st := newStore(t)
+	first := mustCreate(t, st, NewPR{Link: "https://github.com/acme/shop/pull/1", RemoteID: ptr("")})
+	if first.RemoteID != nil {
+		t.Fatalf("empty RemoteID stored as %q", *first.RemoteID)
+	}
+	// A second empty RemoteID is fine: it is NULL, not ''.
+	mustCreate(t, st, NewPR{Link: "https://github.com/acme/shop/pull/2", RemoteID: ptr("")})
+
+	for _, c := range []struct {
+		name string
+		in   NewPR
+		want error
+	}{
+		{"no link", NewPR{Link: "  "}, ErrInvalid},
+		{"priority", NewPR{Link: "https://github.com/acme/shop/pull/3", Priority: ptr(4)}, ErrInvalid},
+		{"project type", NewPR{Link: "https://github.com/acme/shop/pull/3", ProjectType: "work"}, ErrInvalid},
+		{"created_at", NewPR{Link: "https://github.com/acme/shop/pull/3", CreatedAt: "2026-10-28"}, ErrInvalid},
+		{"duplicate link", NewPR{Link: "https://github.com/acme/shop/pull/1", RemoteID: ptr("PR_new")}, ErrConflict},
+	} {
+		if _, err := st.CreatePR(c.in); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+	}
+	var dup *DuplicateLinkError
+	if _, err := st.CreatePR(NewPR{Link: "https://github.com/acme/shop/pull/1"}); !errors.As(err, &dup) || dup.PR.ID != first.ID {
+		t.Errorf("duplicate link: %v", err)
+	}
+	// A rejected create leaves no row behind, so its remote id is still free.
+	if _, err := st.CreatePR(NewPR{Link: "https://github.com/acme/shop/pull/3", RemoteID: ptr("PR_new")}); err != nil {
+		t.Errorf("remote id from a rejected create: %v", err)
+	}
+	// Repo and number given explicitly win over the link.
+	pr := mustCreate(t, st, NewPR{Link: "https://example.com/r/1", Repo: ptr(" acme/other "), Number: ptr(int64(5))})
+	if pr.Repo != "acme/other" || *pr.Number != 5 {
+		t.Errorf("explicit repo and number: %q %v", pr.Repo, *pr.Number)
+	}
+}

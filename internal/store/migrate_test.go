@@ -264,3 +264,110 @@ func TestMigrateBackupFailure(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// TestMigrateFailureRollsBack: when the ALTERs fail (here a column already
+// exists, as if added by hand), Open fails and nothing is half-migrated.
+func TestMigrateFailureRollsBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prq.db")
+	old := openRaw(t, path)
+	oldInsert(t, old, "https://github.com/acme/shop/pull/1")
+	if _, err := old.Exec(`ALTER TABLE prs ADD COLUMN synced_at TEXT`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "migrate to v1") {
+		t.Fatalf("Open = %v, want a migrate error", err)
+	}
+	db := openRaw(t, path)
+	if v := version(t, db); v != 0 {
+		t.Fatalf("user_version = %d, want 0", v)
+	}
+	cols := columns(t, db, "prs")
+	if cols["remote_id"] || cols["last_review_sha"] {
+		t.Fatalf("columns added despite the rollback: %v", cols)
+	}
+	if columns(t, db, "sync_runs")["id"] {
+		t.Fatal("sync_runs created despite the rollback")
+	}
+}
+
+// TestMigrateLockedDatabase: when another process holds the write lock past
+// the busy timeout, migrate fails and changes nothing.
+func TestMigrateLockedDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prq.db")
+	holder := openRaw(t, path)
+	oldInsert(t, holder, "https://github.com/acme/shop/pull/1")
+	conn, err := holder.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(t.Context(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+
+	// No busy timeout, so the test does not wait 5 seconds.
+	u, _ := dsn(path, "_pragma=busy_timeout(0)")
+	db, err := sql.Open("sqlite", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrate(db, path); err == nil {
+		t.Fatal("migrate succeeded while another process held the lock")
+	}
+	conn.ExecContext(t.Context(), `ROLLBACK`)
+	if v := version(t, db); v != 0 {
+		t.Fatalf("user_version = %d, want 0", v)
+	}
+	if _, err := os.Stat(path + ".bak-v1"); !os.IsNotExist(err) {
+		t.Fatalf("backup written without the lock: %v", err)
+	}
+}
+
+func TestMigrateClosedDatabase(t *testing.T) {
+	db := openRaw(t, filepath.Join(t.TempDir(), "prq.db"))
+	db.Close()
+	if err := migrate(db, "unused"); err == nil {
+		t.Fatal("migrate on a closed database: no error")
+	}
+}
+
+func TestBackupErrors(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "prq.db")
+	oldInsert(t, openRaw(t, path), "https://github.com/acme/shop/pull/1")
+
+	// The destination directory does not exist: VACUUM INTO fails, and no
+	// temporary file is left behind.
+	dst := filepath.Join(dir, "missing", "prq.db.bak-v1")
+	if err := backup(path, dst); err == nil {
+		t.Fatal("backup into a missing directory: no error")
+	}
+	if _, err := os.Stat(dst + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("temporary file left: %v", err)
+	}
+	// The source does not exist: read-only mode does not create it.
+	if err := backup(filepath.Join(dir, "nope.db"), filepath.Join(dir, "nope.bak")); err == nil {
+		t.Fatal("backup of a missing database: no error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nope.db")); !os.IsNotExist(err) {
+		t.Fatal("backup created the source database")
+	}
+	// A stale backup from an earlier attempt is replaced.
+	stale := filepath.Join(dir, "stale.bak")
+	if err := os.WriteFile(stale, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale+".tmp", []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup(path, stale); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := openRaw(t, stale).QueryRow(`SELECT count(*) FROM prs`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("replaced backup: %d rows, %v", n, err)
+	}
+}
