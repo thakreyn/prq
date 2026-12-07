@@ -298,7 +298,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]any{}
-	if strings.Contains(body.Query, "viewer {") {
+	if strings.Contains(body.Query, "viewer { login }") {
 		data["viewer"] = map[string]any{"login": g.viewer}
 		data["rateLimit"] = map[string]any{"remaining": 4990, "resetAt": nowStr()}
 	}

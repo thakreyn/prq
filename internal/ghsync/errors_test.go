@@ -249,9 +249,13 @@ func TestTokenReReadOn401(t *testing.T) {
 	gh.mu.Lock()
 	gh.token = "new"
 	gh.mu.Unlock()
+	e.mu.Lock()
+	e.next = time.Time{} // the tick is due
+	e.mu.Unlock()
+	before := gh.requests()
 	e.run(context.Background(), false)
-	if s := e.Status(); s.Code != CodeOK {
-		t.Fatalf("after refresh: %+v", s)
+	if s := e.Status(); s.Code != CodeOK || gh.requests() != before+2 {
+		t.Fatalf("after refresh: %+v, %d requests (want a 401 then a retry)", s, gh.requests()-before)
 	}
 	// Revoked with no replacement: token_invalid, red.
 	gh.mu.Lock()
