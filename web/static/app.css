@@ -17,6 +17,9 @@
   --s3: #cfcfd4;
   --bar: #1d1d1f;
   --bar-dim: #cfcfd4;
+  --ok: #2b9a55;
+  --warn: #c98500;
+  --err: #d4342a;
 
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
@@ -44,6 +47,9 @@
     --s3: #3f3f45;
     --bar: #ececef;
     --bar-dim: #3f3f45;
+    --ok: #4cc276;
+    --warn: #eeb03c;
+    --err: #ff6359;
     color-scheme: dark;
   }
 }
@@ -129,8 +135,17 @@ a { color: inherit; }
   font-weight: 500;
   font-size: 12.5px;
 }
-.stats > span { display: inline-block; }
-.stats > span:not(.sep) { white-space: nowrap; }
+#stats-text > span { display: inline-block; }
+#stats-text > span:not(.sep) { white-space: nowrap; }
+/* The analytics and sync icons stay together after the last stat, wrapping with it. */
+.stats-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  vertical-align: middle;
+  margin: -8px -8px -8px 6px;
+  white-space: nowrap;
+}
 .stats .sep { color: var(--ink-3); margin: 0 6px; }
 .stats .chart-link {
   display: inline-flex;
@@ -138,12 +153,175 @@ a { color: inherit; }
   justify-content: center;
   width: 32px;
   height: 32px;
-  margin: -8px -8px -8px 6px;
-  vertical-align: middle;
   border-radius: 6px;
   color: var(--ink-3);
 }
 .stats .chart-link:hover { background: var(--panel); color: var(--ink); }
+
+/* GitHub sync: an icon at the end of the stats line, details on hover */
+
+.sync { position: relative; display: flex; align-items: center; }
+.sync[hidden], .sync [hidden] { display: none; }
+
+.sync-btn {
+  position: relative;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.sync-btn:hover, .sync-btn[aria-expanded="true"] { background: var(--panel); color: var(--ink); }
+.sync-dot {
+  position: absolute;
+  right: 6px;
+  bottom: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.sync-btn:hover .sync-dot, .sync-btn[aria-expanded="true"] .sync-dot { box-shadow: 0 0 0 2px var(--panel); }
+.sync[data-state="ok"] .sync-dot { background: var(--ok); }
+.sync[data-state="warn"] .sync-dot { background: var(--warn); }
+.sync[data-state="error"] .sync-dot { background: var(--err); }
+.sync[data-state="off"] .sync-dot { display: none; }
+.sync[data-state="off"] .sync-btn:not(:hover):not([aria-expanded="true"]) { opacity: .7; }
+.sync.busy .sync-btn svg { animation: sync-spin 1s linear infinite; }
+@keyframes sync-spin { to { transform: rotate(360deg); } }
+
+.sync-pop {
+  position: absolute;
+  z-index: 25;
+  top: calc(100% + 12px);
+  right: -8px;
+  width: 300px;
+  max-width: calc(100vw - 32px);
+  padding: 14px 14px 12px;
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  box-shadow: 0 8px 28px -10px rgb(0 0 0 / .22);
+  font-size: 13px;
+  color: var(--ink);
+  text-align: left;
+  white-space: normal; /* not the icon group's nowrap */
+}
+/* Bridges the gap to the icon, so the pointer can move into the popover. */
+.sync-pop::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -14px;
+  height: 14px;
+}
+
+.sync-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.sync-head h2 { font-size: 13px; font-weight: 600; }
+
+.switch {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px;
+  margin: -2px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--ink-2);
+  font: 12px/1 var(--sans);
+  cursor: pointer;
+}
+.switch-track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: background .15s ease;
+}
+.switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .25);
+  transition: transform .15s ease;
+}
+.switch[aria-checked="true"] { color: var(--ink); }
+.switch[aria-checked="true"] .switch-track { background: var(--ink); }
+.switch[aria-checked="true"] .switch-knob { transform: translateX(12px); background: var(--bg); }
+.switch[aria-disabled="true"], .sync-foot .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
+.sync-foot .btn[aria-disabled="true"]:hover { background: transparent; }
+
+.sync-msg { color: var(--ink-2); line-height: 1.45; overflow-wrap: anywhere; }
+.sync-msg.err { color: var(--err); }
+.sync-meta {
+  margin-top: 4px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.sync-fix {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+}
+.sync-cmd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 4px 4px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.sync-cmd code {
+  flex: 1;
+  min-width: 0;
+  font: 12px/1.4 var(--mono);
+  overflow-wrap: anywhere;
+}
+.sync-copy { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; }
+.sync-copy:hover { background: var(--card); }
+.sync-link { font-size: 13px; color: var(--ink); text-underline-offset: 2px; text-decoration-color: var(--ink-3); overflow-wrap: anywhere; }
+.sync-link:hover { text-decoration-color: currentColor; }
+
+.sync-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.sync-learn { font-size: 12.5px; color: var(--ink-2); text-decoration: none; }
+.sync-learn:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 
 .filter {
   display: flex;
@@ -481,7 +659,8 @@ a { color: inherit; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .card, .done-row { transition: none; }
+  .card, .done-row, .switch-track, .switch-knob { transition: none; }
+  .sync.busy .sync-btn svg { animation: none; }
 }
 
 

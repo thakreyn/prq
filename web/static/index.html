@@ -12,7 +12,34 @@
   <header class="head">
     <div class="head-row">
       <h1 id="greeting" class="greeting" tabindex="0" title="Double-click to change your name">Hello.</h1>
-      <p id="stats" class="stats" aria-live="polite"></p>
+      <div id="stats" class="stats"><span id="stats-text" aria-live="polite"></span><span class="stats-icons"><a id="chart-link" class="chart-link" href="/analytics" aria-label="Analytics" title="Analytics (A)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13V9"/><path d="M8 13V3"/><path d="M13 13V6"/></svg></a>
+        <div id="sync" class="sync" data-state="off" hidden>
+          <button id="sync-btn" class="sync-btn" type="button" aria-label="GitHub sync" aria-expanded="false" aria-controls="sync-pop">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.25 6.5A5.5 5.5 0 0 0 3.4 4.6"/><path d="M3 2.25V5h2.75"/><path d="M2.75 9.5a5.5 5.5 0 0 0 9.85 1.9"/><path d="M13 13.75V11h-2.75"/></svg>
+            <span class="sync-dot" aria-hidden="true"></span>
+          </button>
+          <div id="sync-pop" class="sync-pop" role="dialog" aria-labelledby="sync-title" hidden>
+            <div class="sync-head">
+              <h2 id="sync-title">GitHub sync</h2>
+              <button id="sync-toggle" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="sync-title">
+                <span class="switch-text" aria-hidden="true">Off</span><span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+              </button>
+            </div>
+            <p id="sync-msg" class="sync-msg" aria-live="polite"></p>
+            <p id="sync-meta" class="sync-meta" hidden></p>
+            <div id="sync-fix" class="sync-fix" hidden>
+              <div id="sync-cmd-row" class="sync-cmd" hidden>
+                <code id="sync-cmd"></code>
+                <button id="sync-copy" class="icon-btn sync-copy" type="button" aria-label="Copy command" title="Copy"></button>
+              </div>
+              <a id="sync-link" class="sync-link" target="_blank" rel="noopener noreferrer" hidden></a>
+            </div>
+            <div class="sync-foot">
+              <a class="sync-learn" href="https://github.com/thakreyn/prq#github-sync" target="_blank" rel="noopener noreferrer">Learn more</a>
+              <button id="sync-retry" class="btn" type="button">Retry</button>
+            </div>
+          </div>
+        </div></span></div>
     </div>
     <nav id="filter" class="filter" aria-label="Project"></nav>
   </header>
