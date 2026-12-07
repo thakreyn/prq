@@ -30,16 +30,22 @@ func IsAction(action string) bool {
 // Move applies a state action (pick, comment, resume, done, drop, reopen)
 // to a PR and records the matching event.
 func (s *Store) Move(id int64, action, note string) (*PR, error) {
+	return s.MoveWithData(id, action, note, nil)
+}
+
+// MoveWithData is Move with data stored in the event, so sync can mark its
+// moves ({"source": "github", ...}) apart from clicks.
+func (s *Store) MoveWithData(id int64, action, note string, data map[string]any) (*PR, error) {
 	var out *PR
 	err := s.tx(func(tx *sql.Tx) error {
 		var err error
-		out, err = move1(tx, id, action, note, s.now())
+		out, err = move1(tx, id, action, note, data, s.now())
 		return err
 	})
 	return out, err
 }
 
-func move1(tx *sql.Tx, id int64, action, note, now string) (*PR, error) {
+func move1(tx *sql.Tx, id int64, action, note string, data map[string]any, now string) (*PR, error) {
 	m, ok := moves[action]
 	if !ok {
 		return nil, notFound("action " + action)
@@ -66,7 +72,12 @@ func move1(tx *sql.Tx, id int64, action, note, now string) (*PR, error) {
 	if _, err := tx.Exec(q+` WHERE id = ?`, append(args, id)...); err != nil {
 		return nil, err
 	}
-	if err := addEvent(tx, id, m.event, &cur.Status, &m.to, nil, note, now); err != nil {
+	// A nil map inside an `any` is not == nil, so pass a true nil to get "{}".
+	var ev any
+	if data != nil {
+		ev = data
+	}
+	if err := addEvent(tx, id, m.event, &cur.Status, &m.to, ev, note, now); err != nil {
 		return nil, err
 	}
 	return getPR(tx, id)
@@ -90,7 +101,7 @@ func (s *Store) PickNext(project, note string) (*PR, error) {
 		if err != nil {
 			return err
 		}
-		out, err = move1(tx, id, "pick", note, s.now())
+		out, err = move1(tx, id, "pick", note, nil, s.now())
 		return err
 	})
 	return out, err

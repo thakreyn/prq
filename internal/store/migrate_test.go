@@ -1,0 +1,210 @@
+package store
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// openRaw opens a SQLite file the way an older prq binary does: WAL mode,
+// foreign keys on, and only the base `schema` applied, no migration.
+func openRaw(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	u, err := dsn(path, "_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// oldInsert adds a PR naming only the columns an older binary knows.
+func oldInsert(t *testing.T, db *sql.DB, link string) int64 {
+	t.Helper()
+	res, err := db.Exec(`INSERT INTO prs (link, repo, number, title, requester, project_id, priority,
+		status, created_at, updated_at) VALUES (?, 'acme/shop', 1, 'old', '', NULL, 2, 'queued',
+		'2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')`, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	if _, err := db.Exec(`INSERT INTO events (pr_id, type, created_at) VALUES (?, 'added', '2026-10-01T00:00:00Z')`, id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func columns(t *testing.T, db *sql.DB, table string) map[string]bool {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var n string
+		rows.Scan(&n)
+		out[n] = true
+	}
+	return out
+}
+
+func version(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	v, err := userVersion(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestMigrateExistingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prq.db")
+	old := openRaw(t, path)
+	id := oldInsert(t, old, "https://github.com/acme/shop/pull/1")
+	// Keep the old connection open, so the row may still be only in the WAL
+	// file: the backup must include it all the same.
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if v := version(t, st.db); v != 1 {
+		t.Fatalf("user_version = %d, want 1", v)
+	}
+	cols := columns(t, st.db, "prs")
+	for _, c := range []string{"remote_id", "last_review_sha", "synced_at"} {
+		if !cols[c] {
+			t.Errorf("prs has no column %s", c)
+		}
+	}
+	if !columns(t, st.db, "sync_runs")["rate_remaining"] {
+		t.Error("sync_runs table missing")
+	}
+	pr, err := st.GetPR(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Title != "old" || pr.RemoteID != nil || pr.LastReviewSHA != nil || pr.SyncedAt != nil {
+		t.Fatalf("migrated PR: %+v", pr)
+	}
+
+	// The backup opens and holds the old data, at the old version.
+	bak := openRaw(t, path+".bak-v1")
+	var n int
+	if err := bak.QueryRow(`SELECT count(*) FROM prs WHERE title = 'old'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("backup prs = %d, %v; want 1", n, err)
+	}
+	if v := version(t, bak); v != 0 {
+		t.Fatalf("backup user_version = %d, want 0", v)
+	}
+	if columns(t, bak, "prs")["remote_id"] {
+		t.Fatal("backup should be the unmigrated database")
+	}
+	if _, err := os.Stat(path + ".bak-v1.tmp"); !os.IsNotExist(err) {
+		t.Fatalf("temporary backup left behind: %v", err)
+	}
+}
+
+func TestMigrateFreshDatabaseHasNoBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prq.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if v := version(t, st.db); v != 1 {
+		t.Fatalf("user_version = %d, want 1", v)
+	}
+	if _, err := os.Stat(path + ".bak-v1"); !os.IsNotExist(err) {
+		t.Fatalf("fresh database got a backup: %v", err)
+	}
+}
+
+func TestMigrateTwiceIsNoop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prq.db")
+	oldInsert(t, openRaw(t, path), "https://github.com/acme/shop/pull/1")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	bak, err := os.Stat(path + ".bak-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	defer st.Close()
+	if v := version(t, st.db); v != 1 {
+		t.Fatalf("user_version = %d, want 1", v)
+	}
+	again, err := os.Stat(path + ".bak-v1")
+	if err != nil || !again.ModTime().Equal(bak.ModTime()) {
+		t.Fatalf("second open rewrote the backup: %v", err)
+	}
+	// Calling migrate directly is also a no-op.
+	if err := migrate(st.db, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOlderBinaryOnMigratedDatabase checks what an older binary does on a
+// migrated file: re-apply `schema`, insert naming only old columns, delete.
+func TestOlderBinaryOnMigratedDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prq.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := st.CreatePR(NewPR{Link: "https://github.com/acme/shop/pull/2", RemoteID: ptr("PR_2")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordSyncRun(SyncRun{StartedAt: "2026-10-01T00:00:00Z", FinishedAt: "2026-10-01T00:00:01Z", Code: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	old := openRaw(t, path) // runs `schema` again, as an older binary does
+	id := oldInsert(t, old, "https://github.com/acme/shop/pull/3")
+	oldInsert(t, old, "https://github.com/acme/shop/pull/4") // two NULL remote_ids are fine
+	if _, err := old.Exec(`UPDATE prs SET title = 'edited', updated_at = '2026-10-02T00:00:00Z' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`DELETE FROM prs WHERE id = ?`, pr.ID); err != nil {
+		t.Fatalf("old delete with sync_runs present: %v", err)
+	}
+	if _, err := old.Exec(`DELETE FROM prs`); err != nil {
+		t.Fatalf("old delete all: %v", err)
+	}
+	old.Close()
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if r, err := st.LastSyncRun(); err != nil || r == nil {
+		t.Fatalf("sync run lost: %v %v", r, err)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

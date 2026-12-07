@@ -116,7 +116,8 @@ func dsn(path, params string) (string, error) {
 	return u.String(), nil
 }
 
-// Open opens (creating if needed) the database at path and applies the schema.
+// Open opens (creating if needed) the database at path, applies the schema
+// and migrates it to schemaVersion.
 func Open(path string) (*Store, error) {
 	rw, err := dsn(path, "_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -131,6 +132,15 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrate(db, abs); err != nil {
+		db.Close()
+		return nil, err
 	}
 
 	roDSN, err := dsn(path, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
