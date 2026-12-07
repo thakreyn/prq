@@ -28,7 +28,10 @@ prq tracks the pull requests waiting for my review. It runs on this machine only
   "created_at": "2026-10-31T09:30:00Z",
   "updated_at": "2026-10-31T09:30:00Z",
   "picked_at": null,
-  "closed_at": null
+  "closed_at": null,
+  "remote_id": null,
+  "last_review_sha": null,
+  "synced_at": null
 }
 ```
 
@@ -43,6 +46,9 @@ prq tracks the pull requests waiting for my review. It runs on this machine only
 | `status` | `queued`, `reviewing`, `waiting_on_author`, `done`, `dropped`. |
 | `picked_at` | First time the PR moved to `reviewing`. Set once. |
 | `closed_at` | Time the PR moved to `done` or `dropped`. Cleared on `reopen`. |
+| `remote_id` | GitHub's node ID for the PR, set by [GitHub sync](#github-sync). `null` for PRs sync has not seen. |
+| `last_review_sha` | Head commit of the PR at my latest review on GitHub, as sync last saw it. `null` until sync sees a review. |
+| `synced_at` | Last time sync updated this PR from GitHub. `null` for PRs sync has not touched. |
 
 Project and tag names are case-insensitive: `Storefront` and `storefront` are the same project. The name keeps the casing of first use.
 
@@ -112,6 +118,12 @@ Every write to a PR records one or more events. They form the audit log used for
 | `updated` | any other field changed by `PATCH` | `{"<field>": {"from": ..., "to": ...}}` |
 
 `from_status` and `to_status` are set on state moves and `null` otherwise. `note` holds the optional `note` sent with the request.
+
+Events made by [GitHub sync](#github-sync) rather than a person carry `"source": "github"` in `data`, for example `{"source": "github"}` on a `done` event, so the audit log and queries can tell synced moves from clicks:
+
+```sql
+SELECT * FROM events WHERE json_extract(data, '$.source') = 'github';
+```
 
 ## Endpoints
 
@@ -218,13 +230,69 @@ The numbers behind the dashboard header. Optional `?project=name`.
   "done_this_week": 7,
   "week_start": "2026-10-26T18:30:00Z",
   "median_wait_seconds": 18000,
-  "median_review_seconds": 5400
+  "median_review_seconds": 5400,
+  "sync": { "enabled": true, "state": "ok", "code": "ok", "message": "...", "last_run": "...", "next_run": "...", "tracked": 12, "added": 1 }
 }
 ```
 
 - The week starts Monday 00:00 in the server's local time zone.
 - `median_wait_seconds`: median of `picked_at - created_at` over PRs picked in the last 30 days. `null` if there are none.
 - `median_review_seconds`: median of `closed_at - picked_at` over PRs done in the last 30 days. `null` if there are none.
+- `sync`: the [GitHub sync status](#get-apisync---sync-status), the same as `GET /api/sync`. It is not filtered by `project`. The dashboard reads it on its usual refresh.
+
+### GitHub sync
+
+prq can keep the queue in step with GitHub: it adds PRs whose review is requested of me and moves tracked PRs as reviews happen. Sync is opt-in and can be switched on and off with `PUT /api/config` (`{"sync": true}`) or from the sync icon on the dashboard. Builds without the sync engine report `"code": "disabled"` with the message `GitHub sync is not available in this build`, and refuse `{"sync": true}` with `409`.
+
+#### `GET /api/sync` - sync status
+
+```json
+{
+  "enabled": true,
+  "state": "error",
+  "code": "token_invalid",
+  "message": "Your GitHub token expired or was revoked.",
+  "fix": { "command": "gh auth refresh" },
+  "last_run": "2026-12-07T09:30:00Z",
+  "next_run": "2026-12-07T09:32:00Z",
+  "tracked": 12,
+  "added": 0
+}
+```
+
+| Field | Notes |
+|---|---|
+| `enabled` | Whether sync is on. |
+| `state` | `ok`, `off`, `warn` or `error`: the colour of the dashboard icon (green, grey, amber, red). |
+| `code` | Which case this is; see below. |
+| `message` | One or two sentences for a person, written by the server. Show it as is. |
+| `fix` | What the user can do: `command` to run in a terminal, `url` to open, or both. Left out when there is nothing to do. |
+| `last_run` | When the last sync finished. `null` before the first run. |
+| `next_run` | When the next sync is due. `null` while sync is off. |
+| `tracked` | Open GitHub PRs in the queue. |
+| `added` | PRs the last run added. |
+
+| `code` | `state` | Meaning | Usual fix |
+|---|---|---|---|
+| `ok` | `ok` | Synced. | |
+| `disabled` | `off` | Sync is off, or not in this build. | Turn it on. |
+| `no_token` | `off` | No GitHub token found. | `gh auth login`, then `POST /api/sync/run`. |
+| `gh_missing` | `off` | The GitHub CLI is not installed or not on prq's `PATH`. | `brew install gh` |
+| `token_invalid` | `error` | The token expired or was revoked. | `gh auth refresh` |
+| `sso_required` | `warn` | An org needs SSO approval for the token. Other orgs still sync. | A link to approve it. |
+| `no_access` | `warn` | The token can't read private repos. | `gh auth refresh -s repo` |
+| `rate_limited` | `warn` | GitHub's rate limit was hit; sync is paused until the time in `message`. | None; it resumes by itself. |
+| `offline` | `warn` | GitHub can't be reached. Sync retries by itself. | `POST /api/sync/run` to retry now. |
+
+When a user asks why their GitHub PRs are not showing up, read this and pass on `message` and `fix`.
+
+#### `POST /api/sync/run` - sync now
+
+Re-reads the token, syncs once and returns the new status, as for `GET /api/sync`, with `200`. The request waits for the run to finish. Use it after fixing a token problem, so the fix takes effect without a restart. Problems with GitHub show up in the returned status (`code`, `message`, `fix`), not as an HTTP error. In a build without sync it returns the `disabled` status above.
+
+```bash
+curl -s -X POST localhost:7777/api/sync/run
+```
 
 ### Analytics
 
@@ -319,8 +387,10 @@ Write through the HTTP API, not the file, so every change lands in the audit log
 ### Other
 
 - `GET /api/health` returns `{"ok": true, "version": "v0.1.0"}`. `version` is the release tag the binary was built from, a Go pseudo-version between releases, or `dev` for builds without git information (see "Versions and releases" in the README).
-- `GET /api/config` returns `{"name": "..."}`: the dashboard greeting name, empty when none is set. A name saved with `PUT` wins; otherwise it is `-name`, then `PRQ_NAME`.
-- `PUT /api/config` with `{"name": "Ada"}` saves the greeting name and returns the new config. Surrounding space is trimmed. `{"name": ""}` clears the saved name, so `-name` / `PRQ_NAME` applies again (the response shows it). At most 80 characters, no control characters; otherwise `400`. The dashboard does this when you double-click the greeting.
+- `GET /api/config` returns `{"name": "...", "sync": true}`. `name` is the dashboard greeting name, empty when none is set; a name saved with `PUT` wins, otherwise it is `-name`, then `PRQ_NAME`. `sync` is whether [GitHub sync](#github-sync) is on.
+- `PUT /api/config` saves the fields it is sent, `name`, `sync` or both, and returns the new config. Other fields are ignored. A body with neither, a body that is not a JSON object, `name` that is not a string, or `sync` that is not `true` or `false` is `400`. Every field is checked before anything is saved, so a bad field saves nothing; if saving one field fails after the other was applied, the other is put back.
+  - `{"name": "Ada"}` saves the greeting name. Surrounding space is trimmed. `{"name": ""}` clears the saved name, so `-name` / `PRQ_NAME` applies again (the response shows it). At most 80 characters, no control characters; otherwise `400`. The dashboard does this when you double-click the greeting.
+  - `{"sync": true}` or `{"sync": false}` turns GitHub sync on or off at once, without a restart, and the choice survives restarts. Turning it on runs a sync right away. In a build without sync, `{"sync": true}` is `409`.
 - `GET /api/docs` returns this file as `text/markdown`.
 - `GET /analytics` serves the analytics page; `GET /` serves the queue.
 
@@ -356,10 +426,13 @@ CREATE TABLE prs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   picked_at  TEXT,
-  closed_at  TEXT
+  closed_at  TEXT,
+  remote_id       TEXT,  -- GitHub sync; NULL for PRs not synced
+  last_review_sha TEXT,
+  synced_at       TEXT
 );
 
-CREATE TABLE settings (     -- key/value; "name" is the greeting name
+CREATE TABLE settings (     -- key/value; "name" is the greeting name, "github_sync" is on/off
   key        TEXT PRIMARY KEY,
   value      TEXT NOT NULL,
   updated_at TEXT NOT NULL

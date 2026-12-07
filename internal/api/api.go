@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/thakreyn/prq/internal/ghsync"
 	"github.com/thakreyn/prq/internal/store"
 )
 
@@ -19,13 +20,16 @@ type server struct {
 	// defaultName is the greeting name from -name or PRQ_NAME. A name saved
 	// with PUT /api/config takes precedence.
 	defaultName string
+	// sync is the GitHub sync engine, nil when this build has none.
+	sync ghsync.Syncer
 }
 
 // Handler returns the full HTTP handler. static holds the dashboard files
 // (index.html at its root); docs is the API.md served at /api/docs; name is
-// the default greeting name, empty for none.
-func Handler(st *store.Store, static fs.FS, docs []byte, name, version string) http.Handler {
-	s := &server{st: st, defaultName: name}
+// the default greeting name, empty for none; sync is the GitHub sync engine,
+// nil when sync is not built in.
+func Handler(st *store.Store, static fs.FS, docs []byte, name, version string, sync ghsync.Syncer) http.Handler {
+	s := &server{st: st, defaultName: name, sync: sync}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +61,9 @@ func Handler(st *store.Store, static fs.FS, docs []byte, name, version string) h
 	mux.HandleFunc("GET /api/summary", s.summary)
 	mux.HandleFunc("GET /api/analytics", s.analytics)
 	mux.HandleFunc("POST /api/query", s.query)
+
+	mux.HandleFunc("GET /api/sync", s.getSync)
+	mux.HandleFunc("POST /api/sync/run", s.runSync)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "no such endpoint: "+r.Method+" "+r.URL.Path)

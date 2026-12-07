@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/thakreyn/prq/internal/ghsync"
 	"github.com/thakreyn/prq/internal/store"
 )
 
@@ -27,6 +28,12 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	return newEnvSync(t, nil)
+}
+
+// newEnvSync is newEnv with a sync engine; nil means sync is not built in.
+func newEnvSync(t *testing.T, sync ghsync.Syncer) *env {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +44,7 @@ func newEnv(t *testing.T) *env {
 		"index.html":     {Data: []byte("<h1>prq</h1>")},
 		"analytics.html": {Data: []byte("<h1>prq analytics</h1>")},
 	}
-	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API"), "Ada", "v1.2.3"))
+	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API"), "Ada", "v1.2.3", sync))
 	t.Cleanup(func() { e.srv.Close(); st.Close() })
 	return e
 }
@@ -566,15 +573,16 @@ func TestConfigName(t *testing.T) {
 	e := newEnv(t) // default name "Ada", as if from -name / PRQ_NAME
 	get := func() string {
 		t.Helper()
-		var c map[string]string
+		var c map[string]any
 		if code := e.do("GET", "/api/config", nil, &c); code != 200 {
 			t.Fatalf("GET /api/config: %d", code)
 		}
-		return c["name"]
+		n, _ := c["name"].(string)
+		return n
 	}
-	put := func(body any) (int, map[string]string) {
+	put := func(body any) (int, map[string]any) {
 		t.Helper()
-		var c map[string]string
+		var c map[string]any
 		return e.do("PUT", "/api/config", body, &c), c
 	}
 
@@ -595,13 +603,13 @@ func TestConfigName(t *testing.T) {
 		}
 	}
 	// The saved name lives in the database: a fresh handler on the same store sees it.
-	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "Ada", "dev"))
+	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "Ada", "dev", nil))
 	defer srv.Close()
 	res, err := http.Get(srv.URL + "/api/config")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var again map[string]string
+	var again map[string]any
 	json.NewDecoder(res.Body).Decode(&again)
 	res.Body.Close()
 	if again["name"] != "Zoë 李" {
@@ -635,14 +643,14 @@ func TestConfigName(t *testing.T) {
 
 func TestConfigWithoutName(t *testing.T) {
 	e := newEnv(t)
-	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "", "dev"))
+	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "", "dev", nil))
 	defer srv.Close()
 	res, err := http.Get(srv.URL + "/api/config")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
-	var cfg map[string]string
+	var cfg map[string]any
 	if err := json.NewDecoder(res.Body).Decode(&cfg); err != nil || res.StatusCode != 200 {
 		t.Fatalf("config: %d %v", res.StatusCode, err)
 	}
@@ -660,7 +668,7 @@ func TestMiscEndpoints(t *testing.T) {
 	if code := e.do("GET", "/api/health", nil, &health); code != 200 || !health.OK || health.Version != "v1.2.3" {
 		t.Fatalf("health: %d %v", code, health)
 	}
-	var cfg map[string]string
+	var cfg map[string]any
 	if code := e.do("GET", "/api/config", nil, &cfg); code != 200 || cfg["name"] != "Ada" {
 		t.Fatalf("config: %d %v", code, cfg)
 	}

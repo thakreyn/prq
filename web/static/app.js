@@ -223,6 +223,7 @@
 
   function load() {
     var project = state.project;
+    var syncEpoch = sync.epoch;
     var summaryP = api("GET", "/api/summary" + q({ project: project }));
     return Promise.all([
       summaryP,
@@ -244,6 +245,7 @@
       });
       return {
         project: project,
+        syncEpoch: syncEpoch,
         summary: r[0],
         open: r[1].prs || [],
         projects: r[2].projects || [],
@@ -280,6 +282,9 @@
 
     showGreeting();
     renderStats(d.summary);
+    // Skip a sync status read before the last toggle or run, or during one:
+    // it could put back the old position.
+    if (!sync.busy && d.syncEpoch === sync.epoch) renderSync(d.summary.sync);
     renderFilter(d.projects);
 
     var queued = [], reviewing = [], waiting = [];
@@ -318,7 +323,9 @@
     ];
     if (s.median_wait_seconds != null) parts.push([dur(s.median_wait_seconds), "median wait", true]);
     var key = JSON.stringify(parts) + state.project;
-    var node = $("stats");
+    $("chart-link").setAttribute("href", analyticsHref());
+    // Only the text is rebuilt; the icons after it keep their state and focus.
+    var node = $("stats-text");
     if (node.dataset.key === key) return;
     node.dataset.key = key;
     node.textContent = "";
@@ -327,12 +334,7 @@
       if (p[2]) node.appendChild(el("span", null, [p[1] + " ", el("b", { text: String(p[0]) })]));
       else node.appendChild(el("span", null, [el("b", { text: String(p[0]) }), " " + p[1]]));
     });
-    var link = el("a", { class: "chart-link", href: analyticsHref(), "aria-label": "Analytics", title: "Analytics (A)" });
-    link.innerHTML = CHART_ICON;
-    node.appendChild(link);
   }
-
-  var CHART_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13V9"/><path d="M8 13V3"/><path d="M13 13V6"/></svg>';
 
   function analyticsHref() {
     return "/analytics" + (state.project ? "#project=" + encodeURIComponent(state.project) : "");
@@ -630,6 +632,7 @@
 
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && state.menu) { e.preventDefault(); closeMenu(); return; }
+    if (e.key === "Escape" && sync.open) { e.preventDefault(); closeSync($("sync").contains(document.activeElement)); return; }
     if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
     var t = e.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
@@ -637,6 +640,251 @@
     if (e.key === "p" || e.key === "P") { e.preventDefault(); pickNext(); }
     else if (e.key === "a" || e.key === "A") { e.preventDefault(); location.href = analyticsHref(); }
   });
+
+  // ---------- GitHub sync: icon in the header, popover on hover or focus ----------
+  //
+  // The status comes from the "sync" block of /api/summary on the normal
+  // refresh, so there is no extra polling. The server writes the message and
+  // the fix; the page only lays them out.
+
+  var COPY_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg>';
+  var CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"/></svg>';
+  // Used only when the server sends no message.
+  var SYNC_FALLBACK = {
+    ok: "GitHub sync is on.",
+    off: "GitHub sync is off.",
+    warn: "GitHub sync needs attention.",
+    error: "GitHub sync stopped."
+  };
+  var SYNC_STATE_WORD = { ok: "on", off: "off", warn: "needs attention", error: "error" };
+  var SYNC_CLOSE_MS = 250;
+
+  var sync = {
+    status: null,     // last status from the server
+    open: false,
+    keyboard: false,  // opened by keyboard focus or a tap: stays until focus leaves, Escape or a click outside
+    closeTimer: null,
+    busy: false,      // a run or a toggle is in flight
+    error: "",        // a failed toggle or run, shown in place of the message
+    pointer: "",      // pointerType of the last pointerdown on the icon
+    refocusing: false,
+    epoch: 0          // bumped when a toggle or run starts and ends; older loads are stale
+  };
+
+  function syncAgo(iso) {
+    var s = secondsSince(iso);
+    if (s == null || isNaN(s)) return "";
+    if (s < 5) return "just now";
+    if (s < 60) return Math.floor(s) + "s ago";
+    return dur(s) + " ago";
+  }
+
+  function renderSync(st) {
+    if (!st) return; // an older server without sync
+    sync.status = st;
+    var root = $("sync");
+    root.hidden = false;
+    var stateName = SYNC_FALLBACK[st.state] ? st.state : "off";
+    root.dataset.state = stateName;
+    root.classList.toggle("busy", sync.busy);
+    $("sync-btn").setAttribute("aria-label", "GitHub sync: " + SYNC_STATE_WORD[stateName]);
+
+    var toggle = $("sync-toggle");
+    toggle.setAttribute("aria-checked", st.enabled ? "true" : "false");
+    toggle.querySelector(".switch-text").textContent = st.enabled ? "On" : "Off";
+    // aria-disabled, not disabled: disabling the focused control would drop
+    // focus to <body> and close a keyboard-opened popover.
+    toggle.setAttribute("aria-disabled", sync.busy ? "true" : "false");
+
+    var msg = $("sync-msg");
+    msg.textContent = sync.error || st.message || SYNC_FALLBACK[stateName];
+    msg.classList.toggle("err", !!sync.error);
+
+    var meta = $("sync-meta");
+    if (st.code === "ok" && st.last_run) {
+      var parts = ["Synced " + syncAgo(st.last_run), (st.tracked || 0) + " tracked"];
+      if (st.added) parts.push(st.added + " new");
+      meta.textContent = parts.join(" · ");
+      meta.hidden = false;
+    } else {
+      meta.hidden = true;
+    }
+
+    var fix = st.fix || {};
+    var url = null;
+    try { url = fix.url ? new URL(fix.url) : null; } catch (e) { /* not a URL */ }
+    if (url && url.protocol !== "https:") url = null; // only ever link to https
+    $("sync-fix").hidden = !fix.command && !url;
+    $("sync-cmd-row").hidden = !fix.command;
+    if ($("sync-cmd").textContent !== (fix.command || "")) $("sync-cmd").textContent = fix.command || "";
+    var link = $("sync-link");
+    link.hidden = !url;
+    if (url && link.getAttribute("href") !== url.href) {
+      link.setAttribute("href", url.href);
+      link.textContent = /(^|\.)github\.com$/.test(url.hostname) ? "Open on GitHub" : "Open link";
+    }
+
+    var retry = $("sync-retry");
+    retry.hidden = !st.enabled;
+    retry.setAttribute("aria-disabled", sync.busy ? "true" : "false");
+    retry.textContent = sync.busy ? "Syncing…" : st.code === "ok" ? "Sync now" : "Retry";
+    if (sync.open) placeSyncPop();
+  }
+
+  function openSync(keyboard) {
+    clearTimeout(sync.closeTimer);
+    if (keyboard) sync.keyboard = true;
+    if (sync.open) return;
+    closeMenu(true);
+    sync.open = true;
+    if (sync.status) renderSync(sync.status); // refresh "Synced 40s ago"
+    $("sync-pop").hidden = false;
+    $("sync-btn").setAttribute("aria-expanded", "true");
+    placeSyncPop();
+  }
+
+  function closeSync(refocus) {
+    clearTimeout(sync.closeTimer);
+    if (!sync.open) return;
+    sync.open = false;
+    sync.keyboard = false;
+    if (sync.error && !sync.busy) { sync.error = ""; renderSync(sync.status); }
+    $("sync-pop").hidden = true;
+    $("sync-btn").setAttribute("aria-expanded", "false");
+    if (refocus) {
+      sync.refocusing = true; // focusin below must not reopen it
+      $("sync-btn").focus({ preventScroll: true });
+      sync.refocusing = false;
+    }
+  }
+
+  function closeSyncSoon() {
+    clearTimeout(sync.closeTimer);
+    sync.closeTimer = setTimeout(function () {
+      if (!sync.keyboard) closeSync(false);
+    }, SYNC_CLOSE_MS);
+  }
+
+  // Keep the popover on screen when the header wraps on a narrow window.
+  function placeSyncPop() {
+    var pop = $("sync-pop");
+    pop.style.transform = "";
+    var r = pop.getBoundingClientRect();
+    if (r.left < 8) pop.style.transform = "translateX(" + Math.ceil(8 - r.left) + "px)";
+  }
+
+  function syncErrText(err) {
+    if (!err.status) return "Can't reach prq. Check that the server is running.";
+    var m = err.message || "Something went wrong";
+    return m.charAt(0).toUpperCase() + m.slice(1) + (/[.!?]$/.test(m) ? "" : ".");
+  }
+
+  function setSyncError(msg) {
+    sync.error = msg;
+    if (sync.status) renderSync(sync.status);
+  }
+
+  function runSync() {
+    if (sync.busy) return;
+    sync.busy = true;
+    sync.epoch++;
+    setSyncError("");
+    api("POST", "/api/sync/run").then(function (st) {
+      sync.busy = false;
+      sync.epoch++;
+      renderSync(st);
+      return refresh(); // a run may have added PRs
+    }, function (err) {
+      sync.busy = false;
+      sync.epoch++;
+      setSyncError(syncErrText(err));
+    });
+  }
+
+  function setSyncEnabled(on) {
+    if (sync.busy || !sync.status) return;
+    sync.busy = true;
+    sync.epoch++;
+    sync.error = "";
+    // Show the new position at once; the server's status follows.
+    renderSync(Object.assign({}, sync.status, { enabled: on }));
+    api("PUT", "/api/config", { sync: on }).then(function () {
+      return api("GET", "/api/sync");
+    }).then(function (st) {
+      sync.busy = false;
+      sync.epoch++;
+      renderSync(st);
+      return refresh();
+    }, function (err) {
+      sync.busy = false;
+      sync.epoch++;
+      sync.error = syncErrText(err);
+      renderSync(Object.assign({}, sync.status, { enabled: !on }));
+    });
+  }
+
+  function copySyncCommand() {
+    var text = $("sync-cmd").textContent;
+    var btn = $("sync-copy");
+    var copied = function () {
+      btn.innerHTML = CHECK_ICON;
+      btn.setAttribute("aria-label", "Copied");
+      setTimeout(function () {
+        btn.innerHTML = COPY_ICON;
+        btn.setAttribute("aria-label", "Copy command");
+      }, 1500);
+    };
+    var fallback = function () {
+      var range = document.createRange();
+      range.selectNodeContents($("sync-cmd"));
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { /* handled below */ }
+      if (ok) copied();
+      else setSyncError("Couldn't copy. The command is selected: copy it with " + (/Mac/.test(navigator.platform) ? "⌘C" : "Ctrl+C") + ".");
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(copied, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  (function wireSync() {
+    var root = $("sync"), btn = $("sync-btn");
+    $("sync-copy").innerHTML = COPY_ICON;
+
+    root.addEventListener("mouseenter", function () { openSync(false); });
+    root.addEventListener("mouseleave", function () { if (!sync.keyboard) closeSyncSoon(); });
+
+    btn.addEventListener("pointerdown", function (e) { sync.pointer = e.pointerType; });
+    // A mouse opens it by hovering; a tap or Enter pins it open or closes it.
+    btn.addEventListener("click", function () {
+      var mouse = sync.pointer === "mouse";
+      sync.pointer = "";
+      if (mouse) { openSync(false); return; }
+      if (sync.open && sync.keyboard) closeSync(false);
+      else openSync(true);
+    });
+    root.addEventListener("focusin", function (e) {
+      if (!sync.refocusing && e.target.matches(":focus-visible")) openSync(true);
+    });
+    root.addEventListener("focusout", function (e) {
+      if (!root.contains(e.relatedTarget) && sync.keyboard) closeSync(false);
+    });
+    document.addEventListener("mousedown", function (e) {
+      if (sync.open && !root.contains(e.target)) closeSync(false);
+    });
+    window.addEventListener("resize", function () { if (sync.open) placeSyncPop(); });
+
+    $("sync-toggle").addEventListener("click", function () {
+      setSyncEnabled(this.getAttribute("aria-checked") !== "true");
+    });
+    $("sync-retry").addEventListener("click", runSync);
+    $("sync-copy").addEventListener("click", copySyncCommand);
+  })();
 
   // ---------- toast and connection ----------
 
