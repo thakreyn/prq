@@ -29,6 +29,11 @@ install: build
 	@# variable here: make would expand any dollar sign inside the name.
 	scripts/plist.sh $(PLIST)
 	-launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null
+	@# bootout returns before launchd has removed the old service, and bootstrap
+	@# fails with "5: Input/output error" until it has. Wait up to 10 s.
+	@for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
+		launchctl print $(DOMAIN)/$(LABEL) >/dev/null 2>&1 || break; sleep 0.5; \
+	done
 	launchctl bootstrap $(DOMAIN) $(PLIST)
 	@echo "prq installed; open http://$(ADDR)"
 
