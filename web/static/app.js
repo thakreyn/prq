@@ -223,6 +223,7 @@
 
   function load() {
     var project = state.project;
+    var syncEpoch = sync.epoch;
     var summaryP = api("GET", "/api/summary" + q({ project: project }));
     return Promise.all([
       summaryP,
@@ -244,6 +245,7 @@
       });
       return {
         project: project,
+        syncEpoch: syncEpoch,
         summary: r[0],
         open: r[1].prs || [],
         projects: r[2].projects || [],
@@ -280,7 +282,9 @@
 
     showGreeting();
     renderStats(d.summary);
-    if (!sync.busy) renderSync(d.summary.sync); // a toggle or run in flight shows its own state
+    // Skip a sync status read before the last toggle or run, or during one:
+    // it could put back the old position.
+    if (!sync.busy && d.syncEpoch === sync.epoch) renderSync(d.summary.sync);
     renderFilter(d.projects);
 
     var queued = [], reviewing = [], waiting = [];
@@ -319,7 +323,9 @@
     ];
     if (s.median_wait_seconds != null) parts.push([dur(s.median_wait_seconds), "median wait", true]);
     var key = JSON.stringify(parts) + state.project;
-    var node = $("stats");
+    $("chart-link").setAttribute("href", analyticsHref());
+    // Only the text is rebuilt; the icons after it keep their state and focus.
+    var node = $("stats-text");
     if (node.dataset.key === key) return;
     node.dataset.key = key;
     node.textContent = "";
@@ -328,12 +334,7 @@
       if (p[2]) node.appendChild(el("span", null, [p[1] + " ", el("b", { text: String(p[0]) })]));
       else node.appendChild(el("span", null, [el("b", { text: String(p[0]) }), " " + p[1]]));
     });
-    var link = el("a", { class: "chart-link", href: analyticsHref(), "aria-label": "Analytics", title: "Analytics (A)" });
-    link.innerHTML = CHART_ICON;
-    node.appendChild(link);
   }
-
-  var CHART_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13V9"/><path d="M8 13V3"/><path d="M13 13V6"/></svg>';
 
   function analyticsHref() {
     return "/analytics" + (state.project ? "#project=" + encodeURIComponent(state.project) : "");
@@ -666,7 +667,8 @@
     busy: false,      // a run or a toggle is in flight
     error: "",        // a failed toggle or run, shown in place of the message
     pointer: "",      // pointerType of the last pointerdown on the icon
-    refocusing: false
+    refocusing: false,
+    epoch: 0          // bumped when a toggle or run starts and ends; older loads are stale
   };
 
   function syncAgo(iso) {
@@ -690,7 +692,9 @@
     var toggle = $("sync-toggle");
     toggle.setAttribute("aria-checked", st.enabled ? "true" : "false");
     toggle.querySelector(".switch-text").textContent = st.enabled ? "On" : "Off";
-    toggle.disabled = sync.busy;
+    // aria-disabled, not disabled: disabling the focused control would drop
+    // focus to <body> and close a keyboard-opened popover.
+    toggle.setAttribute("aria-disabled", sync.busy ? "true" : "false");
 
     var msg = $("sync-msg");
     msg.textContent = sync.error || st.message || SYNC_FALLBACK[stateName];
@@ -707,21 +711,22 @@
     }
 
     var fix = st.fix || {};
-    $("sync-fix").hidden = !fix.command && !fix.url;
+    var url = null;
+    try { url = fix.url ? new URL(fix.url) : null; } catch (e) { /* not a URL */ }
+    if (url && url.protocol !== "https:") url = null; // only ever link to https
+    $("sync-fix").hidden = !fix.command && !url;
     $("sync-cmd-row").hidden = !fix.command;
     if ($("sync-cmd").textContent !== (fix.command || "")) $("sync-cmd").textContent = fix.command || "";
     var link = $("sync-link");
-    link.hidden = !fix.url;
-    if (fix.url && link.getAttribute("href") !== fix.url) {
-      link.setAttribute("href", fix.url);
-      var host = "";
-      try { host = new URL(fix.url).hostname; } catch (e) { /* not a URL */ }
-      link.textContent = /(^|\.)github\.com$/.test(host) ? "Open on GitHub" : "Open link";
+    link.hidden = !url;
+    if (url && link.getAttribute("href") !== url.href) {
+      link.setAttribute("href", url.href);
+      link.textContent = /(^|\.)github\.com$/.test(url.hostname) ? "Open on GitHub" : "Open link";
     }
 
     var retry = $("sync-retry");
     retry.hidden = !st.enabled;
-    retry.disabled = sync.busy;
+    retry.setAttribute("aria-disabled", sync.busy ? "true" : "false");
     retry.textContent = sync.busy ? "Syncing…" : st.code === "ok" ? "Sync now" : "Retry";
     if (sync.open) placeSyncPop();
   }
@@ -782,13 +787,16 @@
   function runSync() {
     if (sync.busy) return;
     sync.busy = true;
+    sync.epoch++;
     setSyncError("");
     api("POST", "/api/sync/run").then(function (st) {
       sync.busy = false;
+      sync.epoch++;
       renderSync(st);
       return refresh(); // a run may have added PRs
     }, function (err) {
       sync.busy = false;
+      sync.epoch++;
       setSyncError(syncErrText(err));
     });
   }
@@ -796,6 +804,7 @@
   function setSyncEnabled(on) {
     if (sync.busy || !sync.status) return;
     sync.busy = true;
+    sync.epoch++;
     sync.error = "";
     // Show the new position at once; the server's status follows.
     renderSync(Object.assign({}, sync.status, { enabled: on }));
@@ -803,10 +812,12 @@
       return api("GET", "/api/sync");
     }).then(function (st) {
       sync.busy = false;
+      sync.epoch++;
       renderSync(st);
       return refresh();
     }, function (err) {
       sync.busy = false;
+      sync.epoch++;
       sync.error = syncErrText(err);
       renderSync(Object.assign({}, sync.status, { enabled: !on }));
     });
@@ -829,7 +840,10 @@
       var sel = window.getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
-      try { if (document.execCommand("copy")) copied(); } catch (e) { /* left selected to copy by hand */ }
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { /* handled below */ }
+      if (ok) copied();
+      else setSyncError("Couldn't copy. The command is selected: copy it with " + (/Mac/.test(navigator.platform) ? "⌘C" : "Ctrl+C") + ".");
     };
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text).then(copied, fallback);

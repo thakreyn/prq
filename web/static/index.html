@@ -12,8 +12,7 @@
   <header class="head">
     <div class="head-row">
       <h1 id="greeting" class="greeting" tabindex="0" title="Double-click to change your name">Hello.</h1>
-      <div class="head-end">
-        <p id="stats" class="stats" aria-live="polite"></p>
+      <div id="stats" class="stats"><span id="stats-text" aria-live="polite"></span><span class="stats-icons"><a id="chart-link" class="chart-link" href="/analytics" aria-label="Analytics" title="Analytics (A)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13V9"/><path d="M8 13V3"/><path d="M13 13V6"/></svg></a>
         <div id="sync" class="sync" data-state="off" hidden>
           <button id="sync-btn" class="sync-btn" type="button" aria-label="GitHub sync" aria-expanded="false" aria-controls="sync-pop">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.25 6.5A5.5 5.5 0 0 0 3.4 4.6"/><path d="M3 2.25V5h2.75"/><path d="M2.75 9.5a5.5 5.5 0 0 0 9.85 1.9"/><path d="M13 13.75V11h-2.75"/></svg>
@@ -40,8 +39,7 @@
               <button id="sync-retry" class="btn" type="button">Retry</button>
             </div>
           </div>
-        </div>
-      </div>
+        </div></span></div>
     </div>
     <nav id="filter" class="filter" aria-label="Project"></nav>
   </header>

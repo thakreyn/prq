@@ -135,8 +135,17 @@ a { color: inherit; }
   font-weight: 500;
   font-size: 12.5px;
 }
-.stats > span { display: inline-block; }
-.stats > span:not(.sep) { white-space: nowrap; }
+#stats-text > span { display: inline-block; }
+#stats-text > span:not(.sep) { white-space: nowrap; }
+/* The analytics and sync icons stay together after the last stat, wrapping with it. */
+.stats-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  vertical-align: middle;
+  margin: -8px -8px -8px 6px;
+  white-space: nowrap;
+}
 .stats .sep { color: var(--ink-3); margin: 0 6px; }
 .stats .chart-link {
   display: inline-flex;
@@ -144,20 +153,12 @@ a { color: inherit; }
   justify-content: center;
   width: 32px;
   height: 32px;
-  margin: -8px -8px -8px 6px;
-  vertical-align: middle;
   border-radius: 6px;
   color: var(--ink-3);
 }
 .stats .chart-link:hover { background: var(--panel); color: var(--ink); }
 
 /* GitHub sync: an icon at the end of the stats line, details on hover */
-
-.head-end {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
 
 .sync { position: relative; display: flex; align-items: center; }
 .sync[hidden], .sync [hidden] { display: none; }
@@ -170,7 +171,6 @@ a { color: inherit; }
   justify-content: center;
   width: 32px;
   height: 32px;
-  margin: -8px -8px -8px 0;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -213,6 +213,7 @@ a { color: inherit; }
   font-size: 13px;
   color: var(--ink);
   text-align: left;
+  white-space: normal; /* not the icon group's nowrap */
 }
 /* Bridges the gap to the icon, so the pointer can move into the popover. */
 .sync-pop::before {
@@ -269,7 +270,8 @@ a { color: inherit; }
 .switch[aria-checked="true"] { color: var(--ink); }
 .switch[aria-checked="true"] .switch-track { background: var(--ink); }
 .switch[aria-checked="true"] .switch-knob { transform: translateX(12px); background: var(--bg); }
-.switch:disabled { opacity: .5; cursor: default; }
+.switch[aria-disabled="true"], .sync-foot .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
+.sync-foot .btn[aria-disabled="true"]:hover { background: transparent; }
 
 .sync-msg { color: var(--ink-2); line-height: 1.45; overflow-wrap: anywhere; }
 .sync-msg.err { color: var(--err); }

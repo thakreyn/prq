@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -410,14 +411,24 @@ func (s *server) putConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if hasName {
-		if err := s.st.SetSetting(nameSetting, name); err != nil {
+	// Sync first: it is the change most likely to fail. If the name then
+	// fails to save, put sync back, so a failed request changes nothing.
+	switched := false
+	if hasSync && s.sync != nil {
+		was := s.sync.Status().Enabled
+		if err := s.sync.SetEnabled(on); err != nil {
 			fail(w, err)
 			return
 		}
+		switched = was != on
 	}
-	if hasSync && s.sync != nil {
-		if err := s.sync.SetEnabled(on); err != nil {
+	if hasName {
+		if err := s.st.SetSetting(nameSetting, name); err != nil {
+			if switched {
+				if rerr := s.sync.SetEnabled(!on); rerr != nil {
+					log.Printf("error: putting sync back after a failed name save: %v", rerr)
+				}
+			}
 			fail(w, err)
 			return
 		}

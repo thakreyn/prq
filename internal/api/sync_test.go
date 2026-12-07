@@ -226,3 +226,32 @@ func TestPutConfigShapes(t *testing.T) {
 		t.Fatalf("SetEnabled invalid: %d, want 400", code)
 	}
 }
+
+// A PUT with name and sync changes nothing when either part fails.
+func TestPutConfigAllOrNothing(t *testing.T) {
+	f := &fakeSyncer{status: ghsync.Status{State: "off", Code: ghsync.CodeDisabled}}
+	e := newEnvSync(t, f)
+
+	// SetEnabled fails: the name is not saved.
+	f.err = errors.New("disk full")
+	var c map[string]any
+	if code := e.do("PUT", "/api/config", map[string]any{"name": "Grace", "sync": true}, &c); code != 500 {
+		t.Fatalf("PUT with failing sync: %d, want 500", code)
+	}
+	f.err = nil
+	if e.do("GET", "/api/config", nil, &c); c["name"] != "Ada" {
+		t.Fatalf("name saved although sync failed: %v", c)
+	}
+
+	// Saving the name fails (the database is gone): sync is put back.
+	e.st.Close()
+	if code := e.do("PUT", "/api/config", map[string]any{"name": "Grace", "sync": true}, nil); code != 500 {
+		t.Fatalf("PUT with failing name: %d, want 500", code)
+	}
+	if len(f.enabled) != 2 || !f.enabled[0] || f.enabled[1] {
+		t.Fatalf("SetEnabled calls = %v, want [true false]", f.enabled)
+	}
+	if f.Status().Enabled {
+		t.Fatal("sync left on after the name failed to save")
+	}
+}
