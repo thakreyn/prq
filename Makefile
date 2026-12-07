@@ -62,6 +62,8 @@ release:
 	for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do \
 		os=$${target%/*}; arch=$${target#*/}; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -o dist/prq-$$tag-$$os-$$arch . || exit 1; \
+		got=$$(go version -m dist/prq-$$tag-$$os-$$arch | awk '$$1 == "mod" { print $$3 }'); \
+		[ "$$got" = "$$tag" ] || { echo "the binary reports $$got, not $$tag: tags must be versions like v0.1.0 (v0.x or v1.x)" >&2; exit 1; }; \
 	done; \
 	ls -1 dist/prq-$$tag-*
 

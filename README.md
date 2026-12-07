@@ -54,7 +54,7 @@ PRQ_NAME="Ada Lovelace" make install
 Check that it is running:
 
 ```bash
-curl -s localhost:7777/api/health     # {"ok":true}
+curl -s localhost:7777/api/health     # {"ok":true,"version":"v0.1.0"}
 make logs                             # tails ~/.prq/prq.log
 ```
 
@@ -105,13 +105,7 @@ git checkout v0.1.0
 make install
 ```
 
-Or with Go, without a clone:
-
-```bash
-go install github.com/thakreyn/prq@v0.1.0
-```
-
-Or download the binary for your machine from the release, put it in `~/.local/bin/prq`, and restart the service. macOS blocks binaries downloaded in a browser; download with `curl -LO`, or run `xattr -d com.apple.quarantine prq` on the file.
+Or download the binary for your machine from the release: `darwin-arm64` for Apple silicon Macs, `darwin-amd64` for Intel Macs, `linux-amd64` or `linux-arm64` for Linux. macOS blocks binaries downloaded in a browser, so download with `curl -LO`, or run `xattr -d com.apple.quarantine` on the downloaded file. On a Mac set up with `make install`, replace the installed binary and restart the service:
 
 ```bash
 chmod +x prq-v0.1.0-darwin-arm64
@@ -119,11 +113,15 @@ mv prq-v0.1.0-darwin-arm64 ~/.local/bin/prq
 launchctl kickstart -k gui/$(id -u)/com.prq
 ```
 
+On Linux, `chmod +x` the file, put it wherever you run prq from, and restart it.
+
+With Go, `go install github.com/thakreyn/prq@v0.1.0` builds that version into `$(go env GOBIN)` (default `~/go/bin`). It does not touch the binary that launchd runs from `~/.local/bin/prq`, so use one of the ways above for an installed service.
+
 ### Rolling back
 
-Install the previous version in any of the ways above. Your data stays in `~/.prq` and is not touched.
+Install the previous version from source or as a binary, as above. Your data stays in `~/.prq` and is not touched.
 
-A release that changes the database only adds to it: new columns and tables, never renames or removals. An older binary ignores what it does not know, so it keeps working on the newer database. Such a release also saves a copy of the database before changing it, named after the schema version (for example `~/.prq/prq.db.bak-v1`), and its notes say so. If something still goes wrong, stop prq (`make uninstall`), copy the backup over `~/.prq/prq.db`, and install the older version.
+Releases follow one rule for the database so that rolling back is safe: they only add to it. New columns allow empty values or have a default, and nothing is renamed or removed, so an older binary keeps working on the newer database. A release that changes the database also saves a copy of it first, named after the schema version (for example `~/.prq/prq.db.bak-v1`), and its release notes say so. If something still goes wrong after rolling back, stop prq (`make uninstall`), copy that backup over `~/.prq/prq.db`, and install the older version again. No release has changed the database yet.
 
 ### Publishing a release
 
@@ -227,8 +225,8 @@ internal/api/      HTTP handlers
 web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
 LICENSE            MIT license
-docs/release-notes.md template for GitHub release notes
 docs/feature-map.md every feature and how to check it
+docs/release-notes.md template for GitHub release notes
 launchd/           plist template used by make install
 scripts/           sample data, sandbox, screenshots and checks
 skill/prq/         Claude Code skill that teaches agents the API
