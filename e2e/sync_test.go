@@ -1,0 +1,107 @@
+package e2e
+
+import (
+	"testing"
+
+	"github.com/thakreyn/prq/internal/ghsync"
+)
+
+// TestSyncScenario drives one queue through phase 1 of GitHub sync over
+// HTTP only: off by default, turned on from the dashboard's PUT
+// /api/config, a requested review added, picked, reviewed and merged to
+// done, and a PR closed without a review dropped.
+func TestSyncScenario(t *testing.T) {
+	e := newEnv(t, ghsync.Config{})
+
+	// Off by default: nothing reaches GitHub, even on Retry.
+	if s := e.sync(); s.Enabled || s.Code != ghsync.CodeDisabled || s.State != "off" {
+		t.Fatalf("default status = %+v, want disabled/off", s)
+	}
+	var cfg map[string]any
+	e.do("GET", "/api/config", nil, &cfg)
+	if cfg["sync"] != false {
+		t.Fatalf("config.sync = %v, want false", cfg["sync"])
+	}
+	shop := e.gh.RequestReview("acme/shop", 481, "Fix checkout rounding", "alice")
+	if s := e.run(); s.Code != ghsync.CodeDisabled {
+		t.Fatalf("run while off = %+v", s)
+	}
+	if n := e.gh.Requests(); n != 0 {
+		t.Fatalf("%d requests reached GitHub while sync was off", n)
+	}
+	if len(e.prs()) != 0 {
+		t.Fatal("a PR was added while sync was off")
+	}
+
+	// Turn it on: it syncs at once and adds the requested PR.
+	if code := e.do("PUT", "/api/config", map[string]any{"sync": true}, &cfg); code != 200 || cfg["sync"] != true {
+		t.Fatalf("PUT sync:true = %d %v", code, cfg)
+	}
+	waitFor(t, "the first sync", func() bool { return e.sync().LastRun != nil })
+	s := e.sync()
+	if !s.Enabled || s.Code != ghsync.CodeOK || s.State != "ok" || s.Added != 1 || s.Tracked != 1 || s.NextRun == nil {
+		t.Fatalf("after enabling: %+v", s)
+	}
+	var summary struct {
+		Sync ghsync.Status `json:"sync"`
+	}
+	e.do("GET", "/api/summary", nil, &summary)
+	if summary.Sync.Code != ghsync.CodeOK || summary.Sync.Tracked != 1 {
+		t.Fatalf("summary.sync = %+v", summary.Sync)
+	}
+	p := e.pr(shop)
+	if p.Link != "https://github.com/acme/shop/pull/481" || p.Repo != "acme/shop" || *p.Number != 481 ||
+		p.Title != "Fix checkout rounding" || p.Requester != "alice" || p.Status != "queued" || p.Priority != 2 {
+		t.Fatalf("added PR = %+v", p)
+	}
+	if d := e.eventData(p.ID, "added"); d["source"] != "github" {
+		t.Fatalf("added event data = %v, want source github", d)
+	}
+
+	// The user picks it; GitHub records the review and the merge.
+	e.move(p.ID, "pick")
+	e.gh.Review(shop, true, "APPROVED", "c0ffee")
+	e.gh.Close(shop, true)
+	if s := e.run(); s.Code != ghsync.CodeOK {
+		t.Fatalf("run = %+v", s)
+	}
+	if p = e.pr(shop); p.Status != "done" {
+		t.Fatalf("merged after review: status %s, want done", p.Status)
+	}
+	if d := e.eventData(p.ID, "done"); d["source"] != "github" || d["github_state"] != "merged" {
+		t.Fatalf("done event data = %v", d)
+	}
+
+	// A second PR closed without a review is dropped.
+	api := e.gh.RequestReview("acme/api", 7, "Bump deps", "bob")
+	e.run()
+	if p := e.pr(api); p.Status != "queued" {
+		t.Fatalf("second PR = %s, want queued", p.Status)
+	}
+	e.gh.Close(api, false)
+	e.run()
+	dropped := e.pr(api)
+	if dropped.Status != "dropped" {
+		t.Fatalf("closed without review: %s, want dropped", dropped.Status)
+	}
+	if d := e.eventData(dropped.ID, "dropped"); d["source"] != "github" || d["github_state"] != "closed" {
+		t.Fatalf("drop event data = %v", d)
+	}
+
+	if s := e.sync(); s.Code != ghsync.CodeOK || s.Tracked != 0 {
+		t.Fatalf("after the closes: %+v", s)
+	}
+}
+
+// TestNoTokenEndToEnd: a token command that prints nothing shows up in
+// /api/sync with its fix, and nothing is sent to GitHub.
+func TestNoTokenEndToEnd(t *testing.T) {
+	e := newEnv(t, ghsync.Config{DefaultOn: true, TokenCmd: []string{"true"}})
+	s := e.run()
+	if s.Code != ghsync.CodeNoToken || s.State != "off" || s.Fix == nil || s.Fix.Command != "gh auth login" {
+		t.Fatalf("status %+v, want no_token with fix gh auth login", s)
+	}
+	if n := e.gh.Requests(); n != 0 {
+		t.Fatalf("%d requests reached GitHub without a token", n)
+	}
+}

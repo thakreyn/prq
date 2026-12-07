@@ -44,7 +44,8 @@ seed:
 clean-dev:
 	rm -f dev.db dev.db-wal dev.db-shm
 
-# All checks: gofmt, vet, test, build, then a smoke test in a sandbox (Docker on your machine, a local process in cloud sessions).
+# All checks: gofmt, vet, test (with the end-to-end tests in e2e/), build, a smoke test in a sandbox (Docker on your machine,
+# a local process in cloud sessions), then the browser tests where Playwright and Chromium are available.
 verify:
 	./scripts/verify.sh
 

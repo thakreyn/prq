@@ -8,8 +8,11 @@
 #           The default in a Claude Code cloud session (CLAUDE_CODE_REMOTE=true),
 #           which is already a throwaway machine with no live queue to protect.
 #
-#   scripts/sandbox.sh up [--seed [--history]]  start one; prints name= and url=
-#                                     (--history adds ~90 days of closed reviews)
+#   scripts/sandbox.sh up [--seed [--history]] [--github URL]
+#                                     start one; prints name= and url=
+#                                     (--history adds ~90 days of closed reviews;
+#                                     --github syncs with a fake GitHub at URL,
+#                                     local mode only, see scripts/browser.sh)
 #   scripts/sandbox.sh sql NAME 'SQL'  read-only query against its database
 #   scripts/sandbox.sh down [NAME]     remove one, or all of them
 #   scripts/sandbox.sh mode            print docker or local
@@ -26,17 +29,28 @@ fi
 
 if [ "${1:-}" = mode ]; then echo "$mode"; exit 0; fi
 
+# The token a sandbox gives the fake GitHub (internal/fakegithub). Not a real token.
+FAKE_GITHUB_TOKEN=prq-sandbox-fake-token
+
 # Flags for up.
-seed="" history=""
+seed="" history="" github=""
 if [ "${1:-}" = up ]; then
-  for arg in "${@:2}"; do
-    case "$arg" in
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
       --seed) seed=1 ;;
       --history) history=1 ;;
-      *) echo "unknown flag for up: $arg" >&2; exit 2 ;;
+      --github)
+        github=${2:-}
+        case "$github" in http://127.0.0.1:*|http://localhost:*) ;; *) echo "--github needs a local fake GitHub URL (http://127.0.0.1:PORT)" >&2; exit 2 ;; esac
+        shift ;;
+      *) echo "unknown flag for up: $1" >&2; exit 2 ;;
     esac
+    shift
   done
   if [ -n "$history" ] && [ -z "$seed" ]; then echo "--history needs --seed" >&2; exit 2; fi
+  if [ -n "$github" ] && [ "$mode" != local ]; then echo "--github needs local mode: PRQ_SANDBOX=local" >&2; exit 2; fi
+  set -- up
 fi
 
 if [ "$mode" = local ]; then
@@ -83,7 +97,15 @@ PY
       url="http://127.0.0.1:$port"
       launch=(nohup)
       command -v setsid >/dev/null && launch=(setsid nohup)
-      "${launch[@]}" "$dir/prq" -addr "127.0.0.1:$port" -db "$dir/prq.db" >"$dir/log" 2>&1 &
+      syncargs=() syncenv=()
+      if [ -n "$github" ]; then
+        # Sync is off until turned on (PUT /api/config), as for a real user.
+        # The token comes from a command, as with gh auth token, so error
+        # fixes show gh commands. An hour between syncs: tests run them.
+        syncargs=(-github-token-cmd "echo $FAKE_GITHUB_TOKEN" -sync-interval 1h)
+        syncenv=(PRQ_GITHUB_URL="$github")
+      fi
+      env ${syncenv[@]+"${syncenv[@]}"} "${launch[@]}" "$dir/prq" -addr "127.0.0.1:$port" -db "$dir/prq.db" ${syncargs[@]+"${syncargs[@]}"} >"$dir/log" 2>&1 &
       echo $! >"$dir/pid"
       ok=""
       for _ in $(seq 1 50); do curl -sf "$url/api/health" >/dev/null && { ok=1; break; }; sleep 0.1; done
@@ -124,7 +146,7 @@ PY
       done
       ;;
     *)
-      sed -n '11,15p' "$0" | sed 's/^# *//'
+      sed -n '11,18p' "$0" | sed 's/^# *//'
       exit 2
       ;;
   esac
@@ -160,7 +182,7 @@ case "${1:-}" in
     [ -z "$ids" ] || docker rm -f $ids >/dev/null
     ;;
   *)
-    sed -n '11,15p' "$0" | sed 's/^# *//'
+    sed -n '11,18p' "$0" | sed 's/^# *//'
     exit 2
     ;;
 esac
