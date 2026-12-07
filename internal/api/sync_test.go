@@ -3,6 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -19,6 +23,7 @@ type fakeSyncer struct {
 	runCtx  context.Context
 	enabled []bool
 	err     error // returned by SetEnabled
+	offErr  error // returned by SetEnabled(false) only, to fail a rollback
 }
 
 func (f *fakeSyncer) Status() ghsync.Status {
@@ -41,6 +46,9 @@ func (f *fakeSyncer) SetEnabled(on bool) error {
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return f.err
+	}
+	if !on && f.offErr != nil {
+		return f.offErr
 	}
 	f.enabled = append(f.enabled, on)
 	f.status.Enabled = on
@@ -253,5 +261,148 @@ func TestPutConfigAllOrNothing(t *testing.T) {
 	}
 	if f.Status().Enabled {
 		t.Fatal("sync left on after the name failed to save")
+	}
+}
+
+// rawPut sends body as is, for bodies json.Marshal cannot produce.
+func (e *env) rawPut(path, body string) (int, string) {
+	e.t.Helper()
+	req, _ := http.NewRequest("PUT", e.srv.URL+path, strings.NewReader(body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func keys(m map[string]any) string {
+	var ks []string
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return strings.Join(ks, ",")
+}
+
+// The responses keep their old fields and gain only the documented ones.
+func TestSyncResponseShapes(t *testing.T) {
+	e := newEnvSync(t, &fakeSyncer{status: ghsync.Status{
+		Enabled: true, State: "warn", Code: ghsync.CodeSSORequired, Message: "m",
+		Fix: &ghsync.Fix{URL: "https://github.com/orgs/acme/sso"},
+	}})
+	var sum map[string]any
+	e.do("GET", "/api/summary", nil, &sum)
+	if got, want := keys(sum), "done_this_week,median_review_seconds,median_wait_seconds,queued,reviewing,sync,waiting_on_author,week_start"; got != want {
+		t.Fatalf("summary keys = %s, want %s", got, want)
+	}
+	if got, want := keys(sum["sync"].(map[string]any)), "added,code,enabled,fix,last_run,message,next_run,state,tracked"; got != want {
+		t.Fatalf("summary.sync keys = %s, want %s", got, want)
+	}
+	var st map[string]any
+	e.do("GET", "/api/sync", nil, &st)
+	if fix := st["fix"].(map[string]any); keys(fix) != "url" || fix["url"] != "https://github.com/orgs/acme/sso" {
+		t.Fatalf("fix = %v, want only url", fix)
+	}
+	var cfg map[string]any
+	e.do("GET", "/api/config", nil, &cfg)
+	if got := keys(cfg); got != "name,sync" || cfg["sync"] != true {
+		t.Fatalf("config = %v", cfg)
+	}
+	// The project filter still applies to the counts, not to sync.
+	e.add(map[string]any{"link": "https://github.com/acme/api/pull/1", "project": "storefront"})
+	e.do("GET", "/api/summary?project=other", nil, &sum)
+	if sum["queued"] != float64(0) || sum["sync"].(map[string]any)["code"] != ghsync.CodeSSORequired {
+		t.Fatalf("filtered summary = %v", sum)
+	}
+}
+
+func TestPutConfigBadBodies(t *testing.T) {
+	f := &fakeSyncer{}
+	for _, withSync := range []bool{true, false} {
+		var e *env
+		if withSync {
+			e = newEnvSync(t, f)
+		} else {
+			e = newEnv(t)
+		}
+		for _, body := range []string{"", "   ", "{", "not json", "[]", `"sync"`, "true", `{"sync": "true"}`, `{"sync": 0}`, `{"name": 1}`, `{"name": ["a"]}`} {
+			code, out := e.rawPut("/api/config", body)
+			if code != 400 || !strings.Contains(out, `"error"`) {
+				t.Errorf("sync=%v PUT %q: %d %s, want 400 with an error", withSync, body, code, out)
+			}
+		}
+		// Unknown fields alongside a known one are ignored.
+		if code, out := e.rawPut("/api/config", `{"name": "Grace", "colour": "red"}`); code != 200 || !strings.Contains(out, `"Grace"`) {
+			t.Errorf("sync=%v PUT with unknown field: %d %s", withSync, code, out)
+		}
+	}
+	if len(f.enabled) != 0 {
+		t.Fatalf("bad bodies called SetEnabled: %v", f.enabled)
+	}
+}
+
+// When the name fails to save and putting sync back fails too, the
+// request still fails with the name's error.
+func TestPutConfigRollbackFails(t *testing.T) {
+	f := &fakeSyncer{offErr: errors.New("stuck")}
+	e := newEnvSync(t, f)
+	e.st.Close()
+	if code := e.do("PUT", "/api/config", map[string]any{"name": "Grace", "sync": true}, nil); code != 500 {
+		t.Fatalf("PUT: %d, want 500", code)
+	}
+	if len(f.enabled) != 1 || !f.enabled[0] {
+		t.Fatalf("SetEnabled calls = %v, want [true]", f.enabled)
+	}
+}
+
+// Sync already in the requested state: no rollback is needed if the name fails.
+func TestPutConfigNoRollbackWithoutChange(t *testing.T) {
+	f := &fakeSyncer{status: ghsync.Status{Enabled: true}}
+	e := newEnvSync(t, f)
+	e.st.Close()
+	if code := e.do("PUT", "/api/config", map[string]any{"name": "Grace", "sync": true}, nil); code != 500 {
+		t.Fatalf("PUT: %d, want 500", code)
+	}
+	if len(f.enabled) != 1 || !f.enabled[0] {
+		t.Fatalf("SetEnabled calls = %v, want [true] and no rollback", f.enabled)
+	}
+}
+
+// Store errors on the endpoints this change touched are 500s with a message,
+// and the sync endpoints, which do not read the store, keep working.
+func TestSyncStoreErrors(t *testing.T) {
+	f := &fakeSyncer{status: ghsync.Status{Enabled: true, State: "ok", Code: ghsync.CodeOK}}
+	e := newEnvSync(t, f)
+	e.st.Close()
+	for _, path := range []string{"/api/summary", "/api/config"} {
+		var out map[string]any
+		if code := e.do("GET", path, nil, &out); code != 500 || out["error"] == nil {
+			t.Errorf("GET %s with a closed store: %d %v", path, code, out)
+		}
+	}
+	// Sync only: SetEnabled succeeds, then reading the name back fails.
+	if code := e.do("PUT", "/api/config", map[string]any{"sync": false}, nil); code != 500 {
+		t.Errorf("PUT sync with a closed store: %d, want 500", code)
+	}
+	var st ghsync.Status
+	if code := e.do("GET", "/api/sync", nil, &st); code != 200 || st.Code != ghsync.CodeDisabled {
+		t.Errorf("GET /api/sync with a closed store: %d %+v", code, st)
+	}
+}
+
+// POST /api/sync/run passes on the request's context and returns whatever
+// the engine reports, including while sync is off.
+func TestRunSyncWhileOff(t *testing.T) {
+	off := ghsync.Status{State: "off", Code: ghsync.CodeDisabled, Message: "Sync is off."}
+	f := &fakeSyncer{status: off, after: off}
+	e := newEnvSync(t, f)
+	var st ghsync.Status
+	if code := e.do("POST", "/api/sync/run", nil, &st); code != 200 || st.Code != ghsync.CodeDisabled || st.Enabled {
+		t.Fatalf("run while off: %d %+v", code, st)
+	}
+	if f.runs != 1 || f.runCtx.Done() == nil {
+		t.Fatalf("RunNow: %d runs, ctx %v", f.runs, f.runCtx)
 	}
 }

@@ -288,7 +288,7 @@ When a user asks why their GitHub PRs are not showing up, read this and pass on 
 
 #### `POST /api/sync/run` - sync now
 
-Re-reads the token, syncs once and returns the new status, as for `GET /api/sync`. The request waits for the run to finish. Use it after fixing a token problem, so the fix takes effect without a restart. While sync is off it does nothing and returns the current status.
+Re-reads the token, syncs once and returns the new status, as for `GET /api/sync`, with `200`. The request waits for the run to finish. Use it after fixing a token problem, so the fix takes effect without a restart. Problems with GitHub show up in the returned status (`code`, `message`, `fix`), not as an HTTP error. In a build without sync it returns the `disabled` status above.
 
 ```bash
 curl -s -X POST localhost:7777/api/sync/run
@@ -388,7 +388,7 @@ Write through the HTTP API, not the file, so every change lands in the audit log
 
 - `GET /api/health` returns `{"ok": true, "version": "v0.1.0"}`. `version` is the release tag the binary was built from, a Go pseudo-version between releases, or `dev` for builds without git information (see "Versions and releases" in the README).
 - `GET /api/config` returns `{"name": "...", "sync": true}`. `name` is the dashboard greeting name, empty when none is set; a name saved with `PUT` wins, otherwise it is `-name`, then `PRQ_NAME`. `sync` is whether [GitHub sync](#github-sync) is on.
-- `PUT /api/config` saves the fields it is sent, `name`, `sync` or both, and returns the new config. A body with neither is `400`. Every field is checked before anything is saved, so a bad field saves nothing.
+- `PUT /api/config` saves the fields it is sent, `name`, `sync` or both, and returns the new config. Other fields are ignored. A body with neither, a body that is not a JSON object, `name` that is not a string, or `sync` that is not `true` or `false` is `400`. Every field is checked before anything is saved, so a bad field saves nothing; if saving one field fails after the other was applied, the other is put back.
   - `{"name": "Ada"}` saves the greeting name. Surrounding space is trimmed. `{"name": ""}` clears the saved name, so `-name` / `PRQ_NAME` applies again (the response shows it). At most 80 characters, no control characters; otherwise `400`. The dashboard does this when you double-click the greeting.
   - `{"sync": true}` or `{"sync": false}` turns GitHub sync on or off at once, without a restart, and the choice survives restarts. Turning it on runs a sync right away. In a build without sync, `{"sync": true}` is `409`.
 - `GET /api/docs` returns this file as `text/markdown`.
