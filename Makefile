@@ -6,10 +6,14 @@ DOMAIN    := gui/$(shell id -u)
 ADDR      ?= 127.0.0.1:7777
 DEV_ADDR  ?= 127.0.0.1:7778
 
+# Stamp the git version into the binary even when GOFLAGS has -buildvcs=false.
+# A copy without .git (such as a source archive) builds as before and reports dev.
+BUILDVCS  := -buildvcs=$(if $(wildcard .git),true,auto)
+
 .PHONY: build run test install uninstall logs seed clean-dev verify shots release
 
 build:
-	CGO_ENABLED=0 go build -o $(BIN) .
+	CGO_ENABLED=0 go build $(BUILDVCS) -o $(BIN) .
 
 # Dev server: own port and ./dev.db, never touches ~/.prq.
 run:
@@ -61,7 +65,7 @@ release:
 	mkdir -p dist; \
 	for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do \
 		os=$${target%/*}; arch=$${target#*/}; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -o dist/prq-$$tag-$$os-$$arch . || exit 1; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -buildvcs=true -trimpath -o dist/prq-$$tag-$$os-$$arch . || exit 1; \
 		got=$$(go version -m dist/prq-$$tag-$$os-$$arch | awk '$$1 == "mod" { print $$3 }'); \
 		[ "$$got" = "$$tag" ] || { echo "the binary reports $$got, not $$tag: tags must be versions like v0.1.0 (v0.x or v1.x)" >&2; exit 1; }; \
 	done; \
