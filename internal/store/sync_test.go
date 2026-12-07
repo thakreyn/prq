@@ -91,6 +91,28 @@ func TestFindByRepoNumber(t *testing.T) {
 			t.Errorf("FindByRepoNumber(%q, %q, %d): %v, want ErrNotFound", c.host, c.repo, c.n, err)
 		}
 	}
+	// Repo and number come from the link, not from columns a person can
+	// override on add or by PATCH.
+	renamed := mustCreate(t, st, NewPR{Link: "https://github.com/acme/shop/pull/7/files", Repo: ptr("shop-frontend")})
+	got, err = st.FindByRepoNumber("github.com", "acme/shop", 7)
+	if err != nil || got.ID != renamed.ID {
+		t.Fatalf("overridden repo: %+v, %v", got, err)
+	}
+	patched := mustCreate(t, st, NewPR{Link: "https://github.com/acme/shop/pull/8"})
+	if _, err := st.UpdatePR(patched.ID, Patch{SetNumber: true, Number: ptr(int64(80)), Repo: ptr("other")}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = st.FindByRepoNumber("github.com", "acme/shop", 8); err != nil || got.ID != patched.ID {
+		t.Fatalf("patched repo and number: %+v, %v", got, err)
+	}
+	if _, err = st.FindByRepoNumber("github.com", "other", 80); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("matched on overridden columns: %v", err)
+	}
+	// "/48" is in ".../pull/481": the prefilter keeps it, the parsed link rejects it.
+	if _, err = st.FindByRepoNumber("github.com", "acme/shop", 48); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("number prefix matched: %v", err)
+	}
+
 	// A GitLab link alone never matches a GitHub lookup.
 	st2 := newStore(t)
 	mustCreate(t, st2, NewPR{Link: "https://gitlab.com/acme/shop/-/merge_requests/481"})
@@ -176,9 +198,15 @@ func TestCreatePRFromSync(t *testing.T) {
 	if d["source"] != "github" || d["link"] != pr.Link {
 		t.Fatalf("added data = %v", d)
 	}
+	// The event stays at now, so agents polling /api/events?since= see it.
 	evs, _ := st.ListEvents(EventFilter{PRID: pr.ID})
-	if evs[0].CreatedAt != pr.CreatedAt {
-		t.Fatalf("added event at %s, want %s", evs[0].CreatedAt, pr.CreatedAt)
+	if evs[0].CreatedAt != "2026-10-28T12:00:00Z" {
+		t.Fatalf("added event at %s, want now", evs[0].CreatedAt)
+	}
+	// A request time in the future (clock skew) is clamped to now.
+	future := mustCreate(t, st, NewPR{Link: "https://github.com/acme/shop/pull/13", CreatedAt: "2026-10-29T00:00:00Z"})
+	if future.CreatedAt != "2026-10-28T12:00:00Z" {
+		t.Fatalf("future created_at = %s, want now", future.CreatedAt)
 	}
 
 	// A person's add is unchanged: no source, created now.
@@ -216,6 +244,18 @@ func TestSetSyncFields(t *testing.T) {
 	}
 	if after, _ := st.ListEvents(EventFilter{PRID: pr.ID}); len(after) != len(evs) {
 		t.Fatalf("SetSyncFields wrote %d events", len(after)-len(evs))
+	}
+	// "" is like nil: stored as '' it would clash on the unique index.
+	for _, id := range []int64{pr.ID, other.ID, other.ID} {
+		if err := st.SetSyncFields(id, ptr(""), ptr(""), ""); err != nil {
+			t.Fatalf("empty fields on PR %d: %v", id, err)
+		}
+	}
+	if got, _ := st.GetPR(pr.ID); *got.RemoteID != "PR_1" || *got.LastReviewSHA != "abc" {
+		t.Fatalf("empty values changed fields: %v %v", *got.RemoteID, *got.LastReviewSHA)
+	}
+	if got, _ := st.GetPR(other.ID); got.RemoteID != nil {
+		t.Fatalf("empty remote id stored as %q", *got.RemoteID)
 	}
 	if err := st.SetSyncFields(other.ID, ptr("PR_1"), nil, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("taken remote id: %v, want ErrConflict", err)

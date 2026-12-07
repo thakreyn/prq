@@ -46,16 +46,6 @@ func migrate(db *sql.DB, path string) error {
 	if v >= schemaVersion {
 		return nil
 	}
-	var hasPRs bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM prs)`).Scan(&hasPRs); err != nil {
-		return err
-	}
-	// A new, empty database has nothing to lose, so it gets no backup.
-	if hasPRs {
-		if err := backup(db, path+".bak-v1"); err != nil {
-			return fmt.Errorf("back up before migrating: %w", err)
-		}
-	}
 
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
@@ -63,8 +53,10 @@ func migrate(db *sql.DB, path string) error {
 		return err
 	}
 	defer conn.Close()
-	// IMMEDIATE takes the write lock up front, so two prq processes opening
-	// the same file cannot both run the ALTERs.
+	// IMMEDIATE takes the write lock up front, so when two prq processes open
+	// the same file at once, one backs up and migrates and the other then
+	// finds user_version already at 1. Holding the lock also keeps the backup
+	// and the migration on the same data.
 	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		return err
 	}
@@ -74,12 +66,24 @@ func migrate(db *sql.DB, path string) error {
 			conn.ExecContext(ctx, `ROLLBACK`)
 		}
 	}()
-	// Re-read under the lock: another process may have migrated meanwhile.
 	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
 		return err
 	}
 	if v >= 1 {
 		return nil
+	}
+	var hasPRs bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM prs)`).Scan(&hasPRs); err != nil {
+		return err
+	}
+	// A new, empty database has nothing to lose, so it gets no backup.
+	if hasPRs {
+		dst := path + ".bak-v1"
+		if err := backup(path, dst); err != nil {
+			return fmt.Errorf("back up the database to %s before upgrading it: %w. "+
+				"prq writes the backup next to the database: free some disk space or make that "+
+				"directory writable, then start prq again. Nothing was changed", dst, err)
+		}
 	}
 	if _, err := conn.ExecContext(ctx, migrateV1); err != nil {
 		return fmt.Errorf("migrate to v1: %w", err)
@@ -97,17 +101,30 @@ func userVersion(db *sql.DB) (int, error) {
 	return v, err
 }
 
-// backup writes a consistent copy of the database to dst. VACUUM INTO reads
-// through SQLite, so it includes pages still in the WAL file, which a plain
-// file copy would miss. VACUUM INTO refuses to overwrite, so it writes a
-// temporary file and renames it: a backup left by an earlier attempt that
-// failed is replaced by this newer one.
-func backup(db *sql.DB, dst string) error {
+// backup writes a consistent copy of the database at path to dst. It runs
+// while migrate holds the write lock, so it reads through its own read-only
+// connection: in WAL mode a reader sees the last commit while a writer holds
+// the lock. VACUUM INTO reads through SQLite, so it includes pages still in
+// the WAL file, which a plain file copy would miss. VACUUM INTO refuses to
+// overwrite, so it writes a temporary file and renames it: a backup left by
+// an earlier attempt that failed is replaced by this newer one. The write
+// lock means only one process writes the temporary file at a time.
+func backup(path, dst string) error {
+	ro, err := dsn(path, "mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", ro)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
 	tmp := dst + ".tmp"
 	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if _, err := db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, dst)

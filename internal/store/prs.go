@@ -207,9 +207,11 @@ type NewPR struct {
 	RemoteID *string `json:"-"`
 	// Source, when set, is recorded in the "added" event as {"source": Source}.
 	Source string `json:"-"`
-	// CreatedAt, when set, replaces now as created_at and as the time of the
-	// "added" event, so sync can use the time the review was requested and
-	// wait times start then, not when sync noticed.
+	// CreatedAt, when set, replaces now as created_at, so sync can use the
+	// time the review was requested and wait times start then, not when sync
+	// noticed. The "added" event stays at now, so agents polling
+	// GET /api/events?since= still see the add. A time in the future is
+	// clamped to now, or waits would come out negative.
 	CreatedAt string `json:"-"`
 }
 
@@ -276,7 +278,8 @@ func (s *Store) CreatePR(in NewPR) (*PR, error) {
 		}
 		now := s.now()
 		created := now
-		if createdAt != "" {
+		// Both are TimeFormat, so comparing the strings compares the times.
+		if createdAt != "" && createdAt < now {
 			created = createdAt
 		}
 		var projectID *int64
@@ -312,7 +315,7 @@ func (s *Store) CreatePR(in NewPR) (*PR, error) {
 		if in.Source != "" {
 			data = addedData{pr, in.Source}
 		}
-		return addEvent(tx, id, "added", nil, nil, data, in.Note, created)
+		return addEvent(tx, id, "added", nil, nil, data, in.Note, now)
 	})
 	if err != nil {
 		return nil, err

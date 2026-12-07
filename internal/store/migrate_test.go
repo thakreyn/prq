@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -204,6 +206,60 @@ func TestOlderBinaryOnMigratedDatabase(t *testing.T) {
 	defer st.Close()
 	if r, err := st.LastSyncRun(); err != nil || r == nil {
 		t.Fatalf("sync run lost: %v %v", r, err)
+	}
+}
+
+// TestMigrateConcurrentOpen starts two processes' worth of Open on the same
+// unmigrated file at once: both must succeed and the backup must be v0.
+func TestMigrateConcurrentOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prq.db")
+	old := openRaw(t, path)
+	oldInsert(t, old, "https://github.com/acme/shop/pull/1")
+	old.Close()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			st, err := Open(path)
+			if err == nil {
+				st.Close()
+			}
+			errs[i] = err
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+	}
+	bak := openRaw(t, path+".bak-v1")
+	if v := version(t, bak); v != 0 || columns(t, bak, "prs")["remote_id"] {
+		t.Fatalf("backup is not the v0 database: user_version %d", v)
+	}
+}
+
+// TestMigrateBackupFailure: when the backup cannot be written, Open fails
+// with a message that says what to do, and the database is left at v0.
+func TestMigrateBackupFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prq.db")
+	old := openRaw(t, path)
+	oldInsert(t, old, "https://github.com/acme/shop/pull/1")
+	old.Close()
+	// A non-empty directory where the temporary backup goes cannot be
+	// removed, which fails the backup even when running as root.
+	if err := os.MkdirAll(filepath.Join(path+".bak-v1.tmp", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(path)
+	if err == nil || !strings.Contains(err.Error(), "start prq again") {
+		t.Fatalf("Open = %v, want a backup error that says what to do", err)
+	}
+	if v := version(t, openRaw(t, path)); v != 0 {
+		t.Fatalf("user_version = %d after a failed backup, want 0", v)
 	}
 }
 

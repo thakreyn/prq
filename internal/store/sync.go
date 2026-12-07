@@ -3,21 +3,27 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 )
 
 // Store methods for GitHub sync (internal/ghsync). Sync never stores the
 // token: POST /api/query gives agents read-only SQL over the whole database.
 
-// FindByRepoNumber returns the PR whose link is on host and whose repo and
-// number match, ignoring case in host and repo. Sync dedupes with this, never
+// FindByRepoNumber returns the PR whose link is on host and points at repo
+// and number, ignoring case in host and repo. Sync dedupes with this, never
 // with the link text: links are stored as given, so ".../pull/481/files" and
-// "http://..." would otherwise be added twice. When several PRs match (added
-// by hand under different links), the oldest wins.
+// "http://..." would otherwise be added twice. It reads repo and number from
+// the link, not from the repo and number columns, which a person can
+// override on add or by PATCH. When several PRs match (added by hand under
+// different links), the oldest wins.
 func (s *Store) FindByRepoNumber(host, repo string, number int64) (*PR, error) {
 	host = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(host)), "www.")
-	rows, err := s.db.Query(prSelect+` WHERE p.number = ? AND p.repo = ? COLLATE NOCASE ORDER BY p.id`,
-		number, strings.TrimSpace(repo))
+	repo = strings.TrimSpace(repo)
+	// Every link to PR n contains "/n", so this cheap filter keeps every
+	// candidate; the parsed link decides.
+	rows, err := s.db.Query(prSelect+` WHERE instr(p.link, ?) > 0 ORDER BY p.id`,
+		"/"+strconv.FormatInt(number, 10))
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +33,8 @@ func (s *Store) FindByRepoNumber(host, repo string, number int64) (*PR, error) {
 		if err != nil {
 			return nil, err
 		}
-		if LinkHost(p.Link) == host {
+		r, n := ParseLink(p.Link)
+		if n != nil && *n == number && strings.EqualFold(r, repo) && LinkHost(p.Link) == host {
 			return p, nil
 		}
 	}
@@ -53,10 +60,17 @@ func (s *Store) ListTrackedGitHub() ([]*PR, error) {
 	return out, nil
 }
 
-// SetSyncFields sets remote_id, last_review_sha and synced_at. A nil pointer
-// (or an empty syncedAt) leaves that column as is. It writes no event and
-// leaves updated_at alone: sync bookkeeping is not a change the user made.
+// SetSyncFields sets remote_id, last_review_sha and synced_at. A nil or empty
+// value leaves that column as is: an empty remote_id stored as '' would clash
+// with the next one on the unique index. It writes no event and leaves
+// updated_at alone: sync bookkeeping is not a change the user made.
 func (s *Store) SetSyncFields(id int64, remoteID, lastReviewSHA *string, syncedAt string) error {
+	if remoteID != nil && *remoteID == "" {
+		remoteID = nil
+	}
+	if lastReviewSHA != nil && *lastReviewSHA == "" {
+		lastReviewSHA = nil
+	}
 	var at *string
 	if syncedAt != "" {
 		t, err := ParseTime(syncedAt)
