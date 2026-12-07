@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/thakreyn/prq/internal/ghsync"
 	"github.com/thakreyn/prq/internal/store"
 )
 
@@ -298,7 +299,10 @@ func (s *server) summary(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, sum)
+	writeJSON(w, http.StatusOK, struct {
+		*store.Summary
+		Sync ghsync.Status `json:"sync"`
+	}{sum, s.syncStatus()})
 }
 
 func (s *server) analytics(w http.ResponseWriter, r *http.Request) {
@@ -339,6 +343,7 @@ const nameSetting = "name"
 
 type config struct {
 	Name string `json:"name"`
+	Sync bool   `json:"sync"`
 }
 
 func (s *server) config() (*config, error) {
@@ -346,10 +351,11 @@ func (s *server) config() (*config, error) {
 	if err != nil {
 		return nil, err
 	}
+	c := &config{Name: s.defaultName, Sync: s.syncStatus().Enabled}
 	if saved != "" {
-		return &config{Name: saved}, nil
+		c.Name = saved
 	}
-	return &config{Name: s.defaultName}, nil
+	return c, nil
 }
 
 func (s *server) getConfig(w http.ResponseWriter, r *http.Request) {
@@ -361,28 +367,60 @@ func (s *server) getConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
-// putConfig saves the greeting name. An empty name clears the saved one, so
-// the -name / PRQ_NAME default applies again.
+// putConfig saves the fields it is sent: the greeting name, sync on or off,
+// or both. An empty name clears the saved one, so the -name / PRQ_NAME
+// default applies again. Every field is checked before anything is saved.
 func (s *server) putConfig(w http.ResponseWriter, r *http.Request) {
-	var b struct {
-		Name *string `json:"name"`
-	}
-	if err := decode(r, &b, false); err != nil {
+	var raw map[string]json.RawMessage
+	if err := decode(r, &raw, false); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if b.Name == nil {
-		writeErr(w, http.StatusBadRequest, "name is required (use \"\" to clear it)")
+	rawName, hasName := raw["name"]
+	rawSync, hasSync := raw["sync"]
+	if !hasName && !hasSync {
+		writeErr(w, http.StatusBadRequest, "send name, sync or both (use \"name\": \"\" to clear the name)")
 		return
 	}
-	name, err := store.CleanName(*b.Name)
-	if err != nil {
-		fail(w, err)
-		return
+
+	var name string
+	if hasName {
+		var n *string
+		if err := json.Unmarshal(rawName, &n); err != nil || n == nil {
+			writeErr(w, http.StatusBadRequest, "name must be a string (use \"\" to clear it)")
+			return
+		}
+		var err error
+		if name, err = store.CleanName(*n); err != nil {
+			fail(w, err)
+			return
+		}
 	}
-	if err := s.st.SetSetting(nameSetting, name); err != nil {
-		fail(w, err)
-		return
+	var on bool
+	if hasSync {
+		var b *bool
+		if err := json.Unmarshal(rawSync, &b); err != nil || b == nil {
+			writeErr(w, http.StatusBadRequest, "sync must be true or false")
+			return
+		}
+		on = *b
+		if on && s.sync == nil {
+			writeErr(w, http.StatusConflict, "GitHub sync is not available in this build")
+			return
+		}
+	}
+
+	if hasName {
+		if err := s.st.SetSetting(nameSetting, name); err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	if hasSync && s.sync != nil {
+		if err := s.sync.SetEnabled(on); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	s.getConfig(w, r)
 }
