@@ -61,9 +61,10 @@ func (s *Store) ListTrackedGitHub() ([]*PR, error) {
 }
 
 // SetSyncFields sets remote_id, last_review_sha and synced_at. A nil or empty
-// value leaves that column as is: an empty remote_id stored as '' would clash
-// with the next one on the unique index. It writes no event and leaves
-// updated_at alone: sync bookkeeping is not a change the user made.
+// value leaves that column as is: an empty remote_id, stored as an empty
+// string, would clash with the next one on the unique index. It writes no
+// event and leaves updated_at alone: sync bookkeeping is not a change the
+// user made.
 func (s *Store) SetSyncFields(id int64, remoteID, lastReviewSHA *string, syncedAt string) error {
 	if remoteID != nil && *remoteID == "" {
 		remoteID = nil
