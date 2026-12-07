@@ -2,7 +2,7 @@
 
 A local queue for the pull requests you have been asked to review.
 
-prq is one Go binary. It serves a dashboard and a JSON API on `127.0.0.1:7777` and stores everything in a single SQLite file. Coding agents add PRs through the API; you move them along from the dashboard. Nothing leaves your machine. There is no account, no sync and no call to GitHub, GitLab or Bitbucket.
+prq is one Go binary. It serves a dashboard and a JSON API on `127.0.0.1:7777` and stores everything in a single SQLite file. Coding agents add PRs through the API; you move them along from the dashboard. There is no account and no server but your own. Out of the box prq makes no network calls at all. If you turn on [GitHub sync](#github-sync), which is off until you do, prq also reads your review requests from GitHub with your own token, adds them to the queue, and finishes PRs that are merged or closed. It only reads from GitHub; it never writes there.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
@@ -18,6 +18,7 @@ Review requests come from Slack, email, standups and @-mentions across several h
 - **One queue for every host.** Takes GitHub, GitLab (including self-hosted) and Bitbucket links, and reads the repo and PR number from each.
 - **Priority first, then age.** P0 (urgent) to P3 (low), oldest first within a priority.
 - **A dashboard with no forms.** Pick, comment, resume, finish or drop a PR in one click. Press `P` to pick the head of the queue.
+- **GitHub sync, if you want it.** Off by default. Turn it on from the dashboard and PRs whose review is requested of you appear by themselves, and leave the queue when they are merged or closed. A small icon shows whether sync is working and how to fix it when it is not. See [GitHub sync](#github-sync).
 - **Built for agents.** Agents add and edit PRs through a small JSON API. The server serves its own reference at `/api/docs`, and the repo ships a Claude Code skill.
 - **Analytics.** Press `A` for a page of how reviews went over the last 7, 30 or 90 days: how many you reviewed, how long PRs waited, review rounds, and who asks most. The same numbers are at `GET /api/analytics`.
 - **Audit log and SQL.** Every write goes into an event log. Agents can run read-only SQL against the database to answer questions such as "what did I review last week?"
@@ -81,6 +82,13 @@ make build
 | `-db` | `~/.prq/prq.db` |
 | `-name` | `$PRQ_NAME`, or none. Default greeting name; an empty value falls back to `$PRQ_NAME`, and a name saved in the dashboard wins. |
 | `-version` | Prints the version and exits. |
+| `-sync` | Off, or `$PRQ_SYNC` (`on`/`off`). Whether [GitHub sync](#github-sync) is on until you choose in the dashboard; the dashboard's choice wins. |
+| `-github-token-cmd` | `gh auth token`. The command that prints a GitHub token. `make install` records the full path of `gh` here. |
+| `-sync-interval` | `2m`. Time between syncs; at least `30s`. |
+
+Environment variables: `PRQ_NAME` (greeting), `PRQ_SYNC` (sync default), `PRQ_GITHUB_TOKEN` (a token to use instead of the command, for running in the foreground; never put it in the plist). `PRQ_GITHUB_URL` points sync at another server and exists only for prq's own tests.
+
+Subcommand: `prq sync check` checks the GitHub token and prints the fix; see [Checking from the terminal](#checking-from-the-terminal).
 
 ## Versions and releases
 
@@ -121,7 +129,9 @@ With Go, `go install github.com/thakreyn/prq@v0.1.0` builds that version into `$
 
 Install the previous version from source or as a binary, as above. Your data stays in `~/.prq` and is not touched.
 
-Releases follow one rule for the database so that rolling back is safe: they only add to it. New columns allow empty values or have a default, and nothing is renamed or removed, so an older binary keeps working on the newer database. A release that changes the database also saves a copy of it first, named after the schema version (for example `~/.prq/prq.db.bak-v1`), and its release notes say so. If something still goes wrong after rolling back, stop prq (`make uninstall`), copy that backup over `~/.prq/prq.db`, and install the older version again. No release has changed the database yet.
+Releases follow one rule for the database so that rolling back is safe: they only add to it. New columns allow empty values or have a default, and nothing is renamed or removed, so an older binary keeps working on the newer database. A release that changes the database also saves a copy of it first, named after the schema version (for example `~/.prq/prq.db.bak-v1`), and its release notes say so. If something still goes wrong after rolling back, stop prq (`make uninstall`), copy that backup over `~/.prq/prq.db`, and install the older version again.
+
+The release with GitHub sync (v0.2.0) is the first to change the database. On its first start it copies a database that holds PRs to `~/.prq/prq.db.bak-v1`, then adds three columns to `prs` (`remote_id`, `last_review_sha`, `synced_at`), a `sync_runs` table, and sets the schema version to 1. If the copy cannot be written (a full disk, a read-only folder), prq does not start and says why; nothing is changed. v0.1.0 keeps working on the migrated database: it ignores the new columns and table, and PRs added by sync show up in it like any other. Your sync on/off choice stays saved for when you upgrade again.
 
 ### Publishing a release
 
@@ -158,6 +168,8 @@ queued | reviewing | waiting_on_author ──drop──▶ dropped
 done | dropped ──reopen──▶ queued
 ```
 
+Every move is recorded as an event. With [GitHub sync](#github-sync) on, sync makes some of these moves too: it adds PRs (an `added` event) and moves them to `done` or `dropped` when they are merged or closed on GitHub (picking a queued PR first if you had reviewed it). Events made by sync carry `"source": "github"` in their `data`, so the log and analytics can tell them from your clicks. Sync only makes moves the state machine allows, and never undoes one of yours: it acts only on GitHub changes newer than its last look at the PR.
+
 ## Using it from an agent
 
 The repo ships a Claude Code skill at `skill/prq/SKILL.md`. Link it into your user skills once, so every session on the machine can use it:
@@ -185,16 +197,97 @@ curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
 
 For analysis, agents can send read-only SQL to `POST /api/query`, or open the file with `sqlite3 -readonly ~/.prq/prq.db`. Send writes through the API so the audit log stays complete.
 
+## GitHub sync
+
+Sync keeps the queue in step with GitHub, so you don't have to add review requests by hand. It is **off until you turn it on**.
+
+### Turning it on
+
+1. Install the [GitHub CLI](https://cli.github.com) and log in: `brew install gh`, then `gh auth login`. Read access is enough: the classic `repo` scope for private repositories, or a fine-grained token with *Pull requests: Read*.
+2. Run `make install` again (after installing `gh`), so the launchd plist records where `gh` is. launchd starts prq with no `PATH`, so it would not find `gh` otherwise.
+3. Hover the sync icon at the end of the stats line on the dashboard and switch it **On**. prq syncs at once, then every 2 minutes.
+
+The choice is saved in the database, like the greeting name, so it survives restarts and reinstalls. `-sync` or `PRQ_SYNC=on` sets the default for a fresh database; a choice made in the dashboard wins over them. To check the setup from the terminal, run `prq sync check`.
+
+### The token
+
+prq runs `gh auth token` (or the command given with `-github-token-cmd`) to get a token, and keeps it in memory only. It runs the command on the first sync, when you press Retry, and after GitHub rejects the token, so `gh auth login` or `gh auth refresh` followed by Retry is enough; no restart. For running in the foreground you can set `PRQ_GITHUB_TOKEN` instead.
+
+The token is **never written to the database** (agents can read all of it through `POST /api/query`), **never written to the launchd plist** (it is readable by every user on the machine), and never logged. Errors saved in `sync_runs.error` and the log never include it or any request header. Do not run `PRQ_GITHUB_TOKEN=... make install`: the plist script does not record it, by design.
+
+### What it does
+
+On each sync, prq sends one GraphQL request to `https://api.github.com/graphql` (a few more for very large queues). It reads:
+
+- your login and how much of the hourly rate limit is left;
+- open pull requests with `review-requested:@me` (in unarchived repositories, oldest first, up to 250): for each, its URL, title, author, state, timestamps, the reviews on it and when your review was requested;
+- the same fields for the GitHub PRs already in your queue that are still open in prq.
+
+Then:
+
+| On GitHub | In prq |
+|---|---|
+| Your review is requested on a PR not in the queue | Added as `queued`, P2, with title, repo, number and author. `created_at` is when your review was requested, so waits start then. |
+| A PR you reviewed is merged or closed | `done` (picked first if it was still queued) |
+| A PR you did not review is merged or closed | `dropped` |
+
+PRs you added by hand are matched by host, repository (ignoring case) and number, not by link, so a `…/pull/481/files` link is not added twice. Moves are logged with `"source": "github"`. If you move a PR yourself, sync leaves it alone: it only acts on GitHub changes after its last look, so a PR you reopen stays open.
+
+Phase 1 does **not**: move PRs on review activity (commenting, requesting changes, approving, re-requests), set priorities, write anything to GitHub, or sync GitLab or Bitbucket. Those may come later ([#12](https://github.com/thakreyn/prq/issues/12)).
+
+### Rate use
+
+About 30 requests an hour, each a small GraphQL query, against GitHub's limit of 5,000 points an hour. A sync where nothing changed writes nothing to the database. After an error prq backs off (2, 4, 8 … up to 30 minutes) and waits for GitHub's rate-limit reset or `Retry-After`; Retry does not skip that wait.
+
+### The status icon
+
+The icon after the analytics icon shows the state with a coloured dot: **green** syncing, **amber** needs attention but still partly working, **red** stopped, **no dot** (dimmed) off or not set up. Hover it, or Tab to it, for a popover with the message, the fix, the on/off switch, and **Retry** (**Sync now** when all is well).
+
+| Code | Dot | What it means | Fix |
+|---|---|---|---|
+| `ok` | green | Up to date. The popover shows when it last synced, how many PRs it tracks and how many the last sync added. | Nothing |
+| `disabled` | none | Sync is off. | The switch |
+| `no_token` | none | The token command gave no token. | `gh auth login`, then Retry |
+| `gh_missing` | none | `gh` was not found; under launchd this is usually `PATH`. | `brew install gh`, then `make install` again so the plist records where `gh` is |
+| `token_invalid` | red | GitHub rejected the token (expired or revoked). | `gh auth refresh`, then Retry |
+| `sso_required` | amber | An organization needs SSO approval for the token; other organizations still sync. | Open the link to authorize the token |
+| `no_access` | amber | The token can't read some pull requests, usually private repositories. | `gh auth refresh -s repo`, then Retry |
+| `rate_limited` | amber | GitHub's rate limit is used up; paused until the time shown. | Nothing; it resumes by itself |
+| `offline` | amber | GitHub could not be reached; retrying with backoff. | Check your connection, or Retry |
+
+With `PRQ_GITHUB_TOKEN`, `token_invalid` and `no_access` say to replace that token instead of offering a `gh` command. The same status is at `GET /api/sync`; see [docs/API.md](docs/API.md#github-sync).
+
+### Checking from the terminal
+
+```bash
+prq sync check
+```
+
+It reads the token the same way the server does, asks GitHub who you are and how much rate limit is left, and prints the result and the fix. It exits 0 when sync would work and 1 otherwise, and writes nothing. Pass the same flags as the server if you changed them, for example `prq sync check -github-token-cmd "/opt/homebrew/bin/gh auth token"`.
+
+```
+GitHub sync check: problem (token_invalid)
+The GitHub token has expired or been revoked.
+Fix: run   gh auth refresh
+More help: https://github.com/thakreyn/prq#github-sync
+```
+
+### Turning it off
+
+Switch it **Off** in the popover. Requests to GitHub stop at once, including one in progress; no restart. PRs sync added stay in the queue. To keep it off on a fresh database, don't pass `-sync`. To be sure it never runs, also leave `gh` uninstalled or logged out: with no token prq makes no request.
+
 ## Security
 
 prq has no authentication. It listens on `127.0.0.1` only, so other machines cannot reach it. Do not bind it to a public address.
+
+With GitHub sync off (the default), prq makes no outgoing network requests. With it on, the only outgoing requests are the read-only GraphQL queries to `api.github.com` described in [What it does](#what-it-does), sent with your token; prq sends GitHub nothing but those queries, and never writes to GitHub. The token lives in memory only; see [The token](#the-token).
 
 ## Development
 
 ```bash
 make run          # dev server on :7778 against ./dev.db
 make seed         # in another terminal: fills the dev server with sample PRs
-make test         # go test ./...
+make test         # go test ./... (unit and end-to-end tests)
 make clean-dev    # stop make run first; deletes ./dev.db
 ```
 
@@ -205,9 +298,23 @@ The dev server has its own port and database, so these commands never touch the 
 `make verify` needs Docker on your own machine; `make shots` also needs Chrome. In a Claude Code cloud session neither is needed for `make verify`, see below.
 
 ```bash
-make verify       # gofmt, go vet, go test, build, then a smoke test in a sandbox
+make verify       # gofmt, go vet, go test, build, smoke test in a sandbox, browser tests
 make shots        # dashboard screenshots, light and dark, in .shots/
 ```
+
+### End-to-end tests
+
+None of them talk to the real GitHub: they use a fake one in `internal/fakegithub`.
+
+```bash
+go test ./e2e                 # sync through the HTTP API, and migration from v0.1.0
+go test -short ./e2e          # skip the migration test
+scripts/browser.sh            # the sync icon and popover in Chromium
+```
+
+- `e2e/sync_test.go` runs the real store, sync engine and API against the fake GitHub: turn sync on, a review request is added, picked, merged to `done`, another closed to `dropped`, and a missing token shows in `/api/sync`.
+- `e2e/migrate_test.go` builds v0.1.0 from its git tag and the working tree, fills a database with v0.1.0, opens it with the new binary (backup, data intact, new columns, a sync), then runs v0.1.0 on it again. It skips when the tag is not available (`git fetch --tags`).
+- `scripts/browser.sh` starts the fake GitHub and a sandbox synced with it (`scripts/sandbox.sh up --github URL`, local mode only), and runs `scripts/browser.js` with Playwright: icon colours, hover and keyboard opening, toggling from the keyboard, Escape. It needs `node` with the `playwright` package and its Chromium (`NODE_PATH` if installed elsewhere); without them it prints SKIP and `make verify` carries on. Set `PRQ_BROWSER=required` to make that a failure. It never installs anything.
 
 `scripts/sandbox.sh` starts a throwaway prq built from the working tree. It has two modes:
 
@@ -219,16 +326,21 @@ Set `PRQ_SANDBOX=docker` or `PRQ_SANDBOX=local` to override the choice. Agents u
 ### Layout
 
 ```
-main.go            flags and server start
-internal/store/    SQLite, the state machine and the event log
+main.go            flags, server start and prq sync check
+syncwire.go        sync settings from flags and environment, prq sync check
+internal/store/    SQLite, the state machine, the event log and the migration
+internal/ghsync/   GitHub sync engine: polling, token lookup, status codes
+internal/syncstore/ connects ghsync to the store
+internal/fakegithub/ a fake GitHub API for tests (never used by prq itself)
 internal/api/      HTTP handlers
+e2e/               end-to-end tests
 web/static/        dashboard: plain HTML, CSS and JS, embedded in the binary
 docs/API.md        API reference, also served at /api/docs
 LICENSE            MIT license
 docs/feature-map.md every feature and how to check it
 docs/release-notes.md template for GitHub release notes
 launchd/           plist template used by make install
-scripts/           sample data, sandbox, screenshots and checks
+scripts/           sample data, sandbox, screenshots, browser tests and checks
 skill/prq/         Claude Code skill that teaches agents the API
 .claude/skills/    skills for agents working on prq: verify, see-ui
 ```
