@@ -52,7 +52,7 @@ func (n *prNode) reviewEvents(viewer, floor string) []ghEvent {
 		return nil
 	}
 	var evs []ghEvent
-	reviewed := false
+	_, reviewed := n.viewerReview()
 	for i := range n.Reviews.Nodes {
 		r := &n.Reviews.Nodes[i]
 		if !r.ViewerDidAuthor {
@@ -72,13 +72,9 @@ func (n *prNode) reviewEvents(viewer, floor string) []ghEvent {
 		default: // DISMISSED, PENDING
 			continue
 		}
-		reviewed = true
 		if newer(r.SubmittedAt, floor) {
 			evs = append(evs, ghEvent{kind, r.SubmittedAt})
 		}
-	}
-	if _, ok := n.viewerReview(); ok {
-		reviewed = true
 	}
 	requests := n.viewerRequests(viewer)
 	for _, at := range requests {
@@ -110,12 +106,9 @@ func (n *prNode) reviewEvents(viewer, floor string) []ghEvent {
 }
 
 // threadReply reports whether a COMMENTED review by the viewer is only a
-// reply in a review thread (GitHub stores each reply as a review): a
-// review with no summary whose comments are all replies. A review with no
-// summary and only line comments ("Add single comment") is a real review.
-// If sync could not read all the review's comments, it counts as a real
-// review; if the review is older than the last 20 COMMENTED reviews, as a
-// reply, so an old review never moves the PR.
+// reply in a review thread: no summary, and all its comments are replies.
+// One whose comments were not all read counts as a review; one older than
+// recent counts as a reply, so an old review never moves the PR.
 func (n *prNode) threadReply(r *review) bool {
 	if strings.TrimSpace(r.Body) != "" {
 		return false

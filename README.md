@@ -251,7 +251,7 @@ Sync compares the time of your last move, from this computer's clock, with times
 
 Times in the review analytics come from when sync saw a change, not from GitHub. A PR you review entirely on GitHub is picked and commented in the same sync, so that round shows a review time of zero.
 
-Sync does **not**: move PRs on pushes or draft reviews, set priorities, write anything to GitHub, or sync GitLab or Bitbucket. Those may come later ([#12](https://github.com/thakreyn/prq/issues/12)).
+Sync does **not** set priorities, write anything to GitHub, or sync GitLab or Bitbucket. Those may come later ([#12](https://github.com/thakreyn/prq/issues/12)).
 
 ### Rate use
 

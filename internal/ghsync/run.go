@@ -263,6 +263,8 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 		return 0, 0, 0
 	}
 	tracked = len(prs)
+	// GitHub always sends Date. Without a clock safeMark would back off on
+	// every tick and replay the last second for good, so fall back to ours.
 	now := snap.githubNow
 	if now == "" {
 		now = e.now().Format(store.TimeFormat)
@@ -335,12 +337,11 @@ func (e *Engine) update(p *PR, n *prNode, viewer, now string) (moved, closed boo
 	for _, ev := range n.reviewEvents(viewer, floor(p)) {
 		dirty = true
 		data := map[string]any{"source": "github", "github_event": ev.kind, "github_at": ev.at}
-		did, next, ok := e.moves(p.ID, steps(ev.kind, status), data)
+		did, after, ok := e.moves(p.ID, status, steps(ev.kind, status), data)
 		if !ok {
 			return moved, false
 		}
-		moved = moved || did
-		status = next(status)
+		moved, status = moved || did, after
 	}
 
 	if n.State == "CLOSED" || n.State == "MERGED" {
@@ -364,40 +365,40 @@ func (e *Engine) update(p *PR, n *prNode, viewer, now string) (moved, closed boo
 	if p.SyncedAt != nil {
 		mark = latest(mark, *p.SyncedAt) // never move the mark back
 	}
-	if dirty && mark != "" {
-		id := n.ID
-		if err := e.cfg.Store.SetSyncFields(p.ID, &id, lastSHA, mark); err != nil {
-			e.cfg.Logf("github sync: saving sync fields for PR %d: %v", p.ID, err)
-		}
+	if dirty {
+		e.saveMark(p.ID, &n.ID, lastSHA, mark)
 	}
 	return moved, closed
 }
 
-// moves makes actions in order on PR id. A move the state machine refuses
-// means the user got there first: the rest of the actions are skipped and
-// ok stays true. Any other failure returns ok false, so the mark stays and
-// the next tick tries again. did reports whether any move went through;
-// next maps the status before to the status after.
-func (e *Engine) moves(id int64, actions []string, data map[string]any) (did bool, next func(string) string, ok bool) {
-	final := ""
-	next = func(s string) string {
-		if final != "" {
-			return final
-		}
-		return s
+// saveMark stores the sync fields of PR id, unless mark is "".
+func (e *Engine) saveMark(id int64, remoteID, sha *string, mark string) {
+	if mark == "" {
+		return
 	}
+	if err := e.cfg.Store.SetSyncFields(id, remoteID, sha, mark); err != nil {
+		e.cfg.Logf("github sync: saving sync fields for PR %d: %v", id, err)
+	}
+}
+
+// moves makes actions in order on PR id, which has status. A move the
+// state machine refuses means the user got there first: the rest are
+// skipped and ok stays true. Any other failure returns ok false, so the
+// mark stays and the next tick tries again. after is the status at the end.
+func (e *Engine) moves(id int64, status string, actions []string, data map[string]any) (did bool, after string, ok bool) {
+	after = status
 	for _, action := range actions {
 		pr, err := e.cfg.Store.MoveWithData(id, action, "", data)
 		if err != nil {
 			if errors.Is(err, store.ErrConflict) {
-				return did, next, true
+				return did, after, true
 			}
 			e.cfg.Logf("github sync: %s PR %d: %v", action, id, err)
-			return did, next, false
+			return did, after, false
 		}
-		did, final = true, pr.Status
+		did, after = true, pr.Status
 	}
-	return did, next, true
+	return did, after, true
 }
 
 // node finds a tracked PR in the snapshot.
@@ -421,13 +422,7 @@ func (e *Engine) markHandled(p *PR, n *prNode) {
 	if p.SyncedAt != nil {
 		mark = latest(mark, *p.SyncedAt)
 	}
-	if mark == "" {
-		return
-	}
-	id := n.ID
-	if err := e.cfg.Store.SetSyncFields(p.ID, &id, p.LastReviewSHA, mark); err != nil {
-		e.cfg.Logf("github sync: saving sync fields for PR %d: %v", p.ID, err)
-	}
+	e.saveMark(p.ID, &n.ID, p.LastReviewSHA, mark)
 }
 
 // safeMark is the mark for a PR whose updatedAt is u, read when GitHub's
@@ -486,12 +481,8 @@ func (e *Engine) close(p *PR, n *prNode, at string, reviewed bool) (closed, hand
 			steps = []string{"pick", "done"}
 		}
 	}
-	did, next, ok := e.moves(p.ID, steps, data)
-	if !ok {
-		return false, false
-	}
-	s := next(p.Status)
-	return did && (s == "done" || s == "dropped"), true
+	_, after, ok := e.moves(p.ID, p.Status, steps, data)
+	return after == "done" || after == "dropped", ok
 }
 
 // addResult is what add did with a requested PR.
@@ -551,12 +542,8 @@ func (e *Engine) add(n *prNode, viewer, now string) addResult {
 		}
 		return addNothing
 	}
-	if mark != "" {
-		sha, _ := n.viewerReview()
-		if err := st.SetSyncFields(p.ID, nil, &sha, mark); err != nil {
-			e.cfg.Logf("github sync: saving sync fields for PR %d: %v", p.ID, err)
-		}
-	}
+	sha, _ := n.viewerReview()
+	e.saveMark(p.ID, nil, &sha, mark)
 	return addedPR
 }
 
@@ -564,23 +551,13 @@ func (e *Engine) add(n *prNode, viewer, now string) addResult {
 // remote ID, and reopens a done or dropped PR whose review was requested
 // again.
 func (e *Engine) addExisting(p *PR, n *prNode, viewer, mark string) addResult {
-	st := e.cfg.Store
-	id := n.ID
-	if p.Status != "done" && p.Status != "dropped" {
-		if p.RemoteID == nil && mark != "" {
-			if err := st.SetSyncFields(p.ID, &id, p.LastReviewSHA, mark); err != nil {
-				e.cfg.Logf("github sync: saving remote ID for PR %d: %v", p.ID, err)
-			}
-		}
-		return addNothing
-	}
 	f := latest(ptrStr(p.SyncedAt), p.LastManualMove)
-	if f == "" || (n.Author != nil && strings.EqualFold(n.Author.Login, viewer)) {
-		// Never seen by sync, never moved by hand: set the mark only.
-		if p.SyncedAt == nil && mark != "" {
-			if err := st.SetSyncFields(p.ID, &id, p.LastReviewSHA, mark); err != nil {
-				e.cfg.Logf("github sync: saving sync fields for PR %d: %v", p.ID, err)
-			}
+	open := p.Status != "done" && p.Status != "dropped"
+	if open || f == "" {
+		// Backfill the remote ID; for a closed PR never seen by sync nor
+		// moved by hand, set the mark only.
+		if p.RemoteID == nil || f == "" {
+			e.saveMark(p.ID, &n.ID, p.LastReviewSHA, mark)
 		}
 		return addNothing
 	}
@@ -594,15 +571,11 @@ func (e *Engine) addExisting(p *PR, n *prNode, viewer, mark string) addResult {
 		return addNothing
 	}
 	data := map[string]any{"source": "github", "github_event": evRerequested, "github_at": at}
-	did, _, ok := e.moves(p.ID, []string{"reopen"}, data)
+	did, _, ok := e.moves(p.ID, p.Status, []string{"reopen"}, data)
 	if !ok {
 		return addNothing
 	}
-	if mark = latest(mark, ptrStr(p.SyncedAt)); mark != "" {
-		if err := st.SetSyncFields(p.ID, &id, p.LastReviewSHA, mark); err != nil {
-			e.cfg.Logf("github sync: saving sync fields for PR %d: %v", p.ID, err)
-		}
-	}
+	e.saveMark(p.ID, &n.ID, p.LastReviewSHA, latest(mark, ptrStr(p.SyncedAt)))
 	if did {
 		return reopenedPR
 	}

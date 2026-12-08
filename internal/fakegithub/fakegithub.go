@@ -58,8 +58,7 @@ type PR struct {
 	State                   string // OPEN, CLOSED or MERGED
 	CreatedAt, UpdatedAt    string
 	ClosedAt, MergedAt      string
-	Requested               bool   // the viewer's review is requested
-	RequestedAt             string // when it was last requested
+	Requested               bool // the viewer's review is requested
 	Requests                []Request
 	Reviews                 []Review
 }
@@ -112,7 +111,7 @@ func (s *Server) RequestReview(repo string, number int64, title, author string) 
 		s.order = append(s.order, id)
 	}
 	at := s.tick()
-	p.Requested, p.RequestedAt, p.UpdatedAt = true, at, at
+	p.Requested, p.UpdatedAt = true, at
 	p.Requests = append(p.Requests, Request{At: at})
 	return id
 }
@@ -343,9 +342,6 @@ func (s *Server) node(p *PR) map[string]any {
 		if r.ByViewer {
 			latest = rv
 		}
-	}
-	if len(recent) > 20 {
-		recent = recent[len(recent)-20:]
 	}
 	timeline := []any{}
 	for _, rq := range p.Requests {

@@ -23,15 +23,9 @@ const (
 	maxBody        = 10 << 20
 )
 
-// prFragment is everything sync reads about a PR. Phase 2 added the review
-// bodies, the last 20 COMMENTED reviews with their first comments (to tell
-// a reply in a thread from a review), and removed review requests; the
-// request count stays the same.
-//
-// recent adds about 20 rate-limit points to a request of 100 PRs (each of
-// its reviews is one more connection); reading comments under all 100
-// reviews would cost about 100. A tick only needs the reviews since the
-// last one, which are the most recent.
+// prFragment is everything sync reads about a PR. recent lets threadReply
+// tell a reply in a thread from a review, for about 20 rate-limit points
+// per 100 PRs (under all 100 reviews it would cost about 100).
 const prFragment = `
 fragment pr on PullRequest {
   id number url title state createdAt updatedAt closedAt mergedAt
@@ -47,8 +41,8 @@ fragment pr on PullRequest {
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT], last: 30) {
     nodes {
       __typename
-      ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } ... on Team { slug } } }
-      ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ... on User { login } ... on Team { slug } } }
+      ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } }
+      ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ... on User { login } } }
     }
   }
 }`
@@ -86,8 +80,7 @@ type timelineItem struct {
 	Typename          string `json:"__typename"`
 	CreatedAt         string `json:"createdAt"`
 	RequestedReviewer *struct {
-		Login string `json:"login"` // a user
-		Slug  string `json:"slug"`  // a team
+		Login string `json:"login"` // "" for a team
 	} `json:"requestedReviewer"`
 }
 
@@ -99,11 +92,6 @@ const (
 // names reports whether the item names the viewer.
 func (it timelineItem) names(viewer string) bool {
 	return it.RequestedReviewer != nil && it.RequestedReviewer.Login != "" && strings.EqualFold(it.RequestedReviewer.Login, viewer)
-}
-
-// team reports whether the item names a team.
-func (it timelineItem) team() bool {
-	return it.RequestedReviewer != nil && it.RequestedReviewer.Slug != ""
 }
 
 type review struct {
@@ -282,6 +270,7 @@ func (c *client) do(ctx context.Context, r request) (*result, error) {
 	req.Header.Set("Authorization", "bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "prq")
+	start := time.Now()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -295,8 +284,10 @@ func (c *client) do(ctx context.Context, r request) (*result, error) {
 	if v, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil {
 		res.rateRemaining = &v
 	}
+	// GitHub stamps Date when it answers, after it read the PRs; take off
+	// the time the request took, so date is no later than the read.
 	if t, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
-		res.date = t.UTC().Format(time.RFC3339)
+		res.date = t.Add(-time.Since(start)).UTC().Format(time.RFC3339)
 	}
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))

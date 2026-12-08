@@ -76,11 +76,9 @@ func (s Adapter) ListTrackedGitHub() ([]*ghsync.PR, error) {
 	for i, p := range prs {
 		ids[i] = p.ID
 	}
-	manual := map[int64]string{}
-	if len(ids) > 0 {
-		if manual, err = s.st.LastManualMoves(ids...); err != nil {
-			return nil, err
-		}
+	manual, err := s.st.LastManualMoves(ids...)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]*ghsync.PR, len(prs))
 	for i, p := range prs {

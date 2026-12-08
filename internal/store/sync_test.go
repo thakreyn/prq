@@ -341,7 +341,7 @@ func TestLastManualMoves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := st.LastManualMoves()
+	got, err := st.LastManualMoves(a.ID, b.ID, c.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
