@@ -226,7 +226,7 @@ The token is **never written to the database** (agents can read all of it throug
 On each sync, prq sends one GraphQL request to `https://api.github.com/graphql` (a few more for very large queues). It reads:
 
 - your login and how much of the hourly rate limit is left;
-- open pull requests with `review-requested:@me` (in unarchived repositories, oldest first, up to 250): for each, its URL, title, author, state, timestamps, the reviews on it (with their summaries, and whether your latest review only replies in existing threads) and when review requests were made or removed;
+- open pull requests with `review-requested:@me` (in unarchived repositories, oldest first, up to 250): for each, its URL, title, author, state, timestamps, the reviews on it (with their summaries, and for the most recent ones whether they only reply in existing threads) and when review requests were made or removed;
 - the same fields for the GitHub PRs already in your queue that are still open in prq.
 
 Then:
@@ -241,11 +241,13 @@ Then:
 | A PR you reviewed is merged or closed | `done` (picked first if it was still queued) |
 | A PR you did not review is merged or closed | `dropped` |
 
-A push alone does not move a PR: only a new review request does. Draft (pending) reviews, dismissed reviews and replies in review threads move nothing, and neither do reviews on PRs you wrote. A request counts only when it names you, or when it names a team and no request names you (prq cannot tell which teams you are on).
+A push alone does not move a PR: only a new review request does. Draft (pending) reviews, dismissed reviews and replies in review threads move nothing, and neither do reviews on PRs you wrote. A review with no summary and only line comments ("Add single comment") counts as a review. Only a request that names you counts. A request to a team never moves a PR: prq cannot tell which teams you are on, and code owner rules add teams by themselves. A PR you are asked to review only through a team is still added and closed as above.
 
 PRs you added by hand are matched by host, repository (ignoring case) and number, not by link, so a `…/pull/481/files` link is not added twice. Moves are logged with `"source": "github"` and a `github_event` that says why.
 
-If you move a PR yourself, sync leaves it alone. It only acts on GitHub changes after both its last look at the PR and your last move of it (a pick, comment, resume, done, drop or reopen, from the dashboard or an agent). So if you resume a PR by hand right after reviewing, the next sync does not move it back, and a PR you drop while it is still requested is only reopened for a request made after you dropped it. A PR sync sees for the first time, or that you added by hand, starts from what GitHub shows then: its earlier reviews are history and move nothing.
+If you move a PR yourself, sync leaves it alone. It only acts on GitHub changes after both its last look at the PR and your last move of it (a pick, comment, resume, done, drop or reopen, from the dashboard or an agent). So if you resume a PR by hand right after reviewing, the next sync does not move it back, and a PR you drop while it is still requested is only reopened for a request made after you dropped it. An open PR that sync sees for the first time, or that you added by hand, starts from what GitHub shows then: its earlier reviews are history and move nothing. A done or dropped PR is reopened only for a request made after your last move of it, also the first time sync sees it.
+
+Sync compares the time of your last move, from this computer's clock, with times from GitHub. If the clock is wrong by some seconds, a GitHub change made within those seconds of your move can be ignored or counted. Keep the clock set automatically, as macOS does by default.
 
 Times in the review analytics come from when sync saw a change, not from GitHub. A PR you review entirely on GitHub is picked and commented in the same sync, so that round shows a review time of zero.
 

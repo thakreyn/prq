@@ -105,6 +105,7 @@ type snapshot struct {
 	byID          map[string]*prNode // tracked PRs, by node ID
 	byPR          map[int64]*prNode  // tracked PRs with no remote ID, by prq ID
 	rateRemaining *int
+	githubNow     string     // GitHub's clock at the first response, or ""
 	partial       *syncError // errors that came with data
 	missing       []int64    // tracked PRs GitHub could not find, by prq ID
 	capped        bool       // more review requests than maxSearchPages read
@@ -157,6 +158,9 @@ func (e *Engine) fetch(ctx context.Context, token string, tracked []*PR) (*snaps
 		res, err := c.do(ctx, req)
 		if res != nil && res.rateRemaining != nil {
 			snap.rateRemaining = res.rateRemaining
+		}
+		if res != nil && snap.githubNow == "" {
+			snap.githubNow = res.date
 		}
 		if err != nil {
 			return snap, err
@@ -259,6 +263,10 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 		return 0, 0, 0
 	}
 	tracked = len(prs)
+	now := snap.githubNow
+	if now == "" {
+		now = e.now().Format(store.TimeFormat)
+	}
 	still := make(map[int64]bool, len(prs))
 	for _, p := range prs {
 		still[p.ID] = true
@@ -277,7 +285,7 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 		if n == nil {
 			continue
 		}
-		didMove, closed := e.update(p, n, snap.viewer)
+		didMove, closed := e.update(p, n, snap.viewer, now)
 		if didMove {
 			moved++
 		}
@@ -286,7 +294,7 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 		}
 	}
 	for _, n := range snap.requested {
-		switch e.add(n, snap.viewer) {
+		switch e.add(n, snap.viewer, now) {
 		case addedPR:
 			added++
 			tracked++
@@ -314,14 +322,14 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 // last state move, so a review that a tick sees after the user resumed
 // the PR by hand does not move it back. A PR with no mark yet gets one,
 // and no review moves: what happened before sync first saw it is history.
-func (e *Engine) update(p *PR, n *prNode, viewer string) (moved, closed bool) {
+func (e *Engine) update(p *PR, n *prNode, viewer, now string) (moved, closed bool) {
 	sha, reviewed := n.viewerReview()
 	dirty := p.RemoteID == nil || *p.RemoteID != n.ID || p.SyncedAt == nil
 	lastSHA := p.LastReviewSHA
 	if sha != "" && (lastSHA == nil || *lastSHA != sha) {
 		lastSHA, dirty = &sha, true
 	}
-	mark := latest(n.UpdatedAt, n.CreatedAt)
+	mark := safeMark(latest(n.UpdatedAt, n.CreatedAt), now)
 
 	status := p.Status
 	for _, ev := range n.reviewEvents(viewer, floor(p)) {
@@ -422,6 +430,23 @@ func (e *Engine) markHandled(p *PR, n *prNode) {
 	}
 }
 
+// safeMark is the mark for a PR whose updatedAt is u, read when GitHub's
+// clock showed now. GitHub times have whole seconds, so while the second
+// of u is not over, more can happen on the PR with the same time; a mark
+// of u would hide it for good. The mark is then one second earlier. The
+// next tick sees what happened in that second again: a single event finds
+// the PR already moved and does nothing.
+func safeMark(u, now string) string {
+	if u == "" || newer(now, u) {
+		return u
+	}
+	t, err := time.Parse(time.RFC3339, u)
+	if err != nil {
+		return u
+	}
+	return t.Add(-time.Second).UTC().Format(store.TimeFormat)
+}
+
 // latest returns the later of two times in store.TimeFormat, skipping
 // unreadable ones ("" if both are).
 func latest(a, b string) string {
@@ -487,13 +512,13 @@ const (
 // review was requested after the floor (the mark, and the user's last
 // state move), it is reopened: a request the user had already seen when
 // they dropped it never brings it back.
-func (e *Engine) add(n *prNode, viewer string) addResult {
+func (e *Engine) add(n *prNode, viewer, now string) addResult {
 	st := e.cfg.Store
 	if n.State != "OPEN" || n.Number <= 0 || n.Repository.NameWithOwner == "" {
 		return addNothing
 	}
 	repo := n.Repository.NameWithOwner
-	mark := latest(n.UpdatedAt, n.CreatedAt)
+	mark := safeMark(latest(n.UpdatedAt, n.CreatedAt), now)
 	existing, err := st.FindByRepoNumber("github.com", repo, n.Number)
 	if err == nil {
 		return e.addExisting(existing, n, viewer, mark)

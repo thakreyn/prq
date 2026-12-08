@@ -24,11 +24,14 @@ const (
 )
 
 // prFragment is everything sync reads about a PR. Phase 2 added the review
-// bodies, the replies in the viewer's latest review and removed review
-// requests; the request count stays the same.
+// bodies, the last 20 COMMENTED reviews with their first comments (to tell
+// a reply in a thread from a review), and removed review requests; the
+// request count stays the same.
 //
-// Replies are read only under viewerLatestReview: under every review they
-// would cost about 100 rate-limit points a request instead of 2 or 3.
+// recent adds about 20 rate-limit points to a request of 100 PRs (each of
+// its reviews is one more connection); reading comments under all 100
+// reviews would cost about 100. A tick only needs the reviews since the
+// last one, which are the most recent.
 const prFragment = `
 fragment pr on PullRequest {
   id number url title state createdAt updatedAt closedAt mergedAt
@@ -37,7 +40,10 @@ fragment pr on PullRequest {
   reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
     nodes { id viewerDidAuthor state body submittedAt commit { oid } }
   }
-  viewerLatestReview { id state body submittedAt commit { oid } comments(first: 5) { nodes { replyTo { id } } } }
+  recent: reviews(last: 20, states: [COMMENTED]) {
+    nodes { id comments(first: 5) { totalCount nodes { replyTo { id } } } }
+  }
+  viewerLatestReview { state submittedAt commit { oid } }
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT], last: 30) {
     nodes {
       __typename
@@ -66,6 +72,9 @@ type prNode struct {
 	Reviews struct {
 		Nodes []review `json:"nodes"`
 	} `json:"reviews"`
+	Recent struct {
+		Nodes []recentReview `json:"nodes"`
+	} `json:"recent"`
 	ViewerLatestReview *review `json:"viewerLatestReview"`
 	TimelineItems      struct {
 		Nodes []timelineItem `json:"nodes"`
@@ -106,9 +115,15 @@ type review struct {
 	Commit          *struct {
 		OID string `json:"oid"`
 	} `json:"commit"`
-	// Comments is read only for viewerLatestReview.
-	Comments *struct {
-		Nodes []struct {
+}
+
+// recentReview is one of the last 20 COMMENTED reviews, with its first
+// comments.
+type recentReview struct {
+	ID       string `json:"id"`
+	Comments struct {
+		TotalCount int `json:"totalCount"`
+		Nodes      []struct {
 			ReplyTo *struct {
 				ID string `json:"id"`
 			} `json:"replyTo"`
@@ -163,27 +178,18 @@ func (n *prNode) requestedAt(viewer string) string {
 	return fallback
 }
 
-// viewerRequests returns the times the viewer's review was requested, for
-// review moves. A request to another person never counts. A request to a
-// team counts only when no request names the viewer: sync cannot tell
-// which teams the viewer is on.
+// viewerRequests returns the times a request named the viewer, for review
+// moves. A request to a team never counts: sync cannot tell which teams
+// the viewer is on, and code owner rules add teams on their own, so a
+// team request would resume or reopen PRs the viewer has finished with.
 func (n *prNode) viewerRequests(viewer string) []string {
-	var mine, teams []string
+	var out []string
 	for _, it := range n.TimelineItems.Nodes {
-		if it.Typename != requestedEvent || it.CreatedAt == "" {
-			continue
-		}
-		switch {
-		case it.names(viewer):
-			mine = append(mine, it.CreatedAt)
-		case it.team():
-			teams = append(teams, it.CreatedAt)
+		if it.Typename == requestedEvent && it.CreatedAt != "" && it.names(viewer) {
+			out = append(out, it.CreatedAt)
 		}
 	}
-	if len(mine) > 0 {
-		return mine
-	}
-	return teams
+	return out
 }
 
 // lookup is a tracked PR with no remote ID yet, found by owner/name/number.
@@ -260,6 +266,7 @@ type result struct {
 	partial       *syncError // GraphQL errors that came with data
 	missing       []gqlError // per-PR NOT_FOUND errors, see perPR
 	rateRemaining *int
+	date          string // GitHub's clock (the Date header), RFC 3339, or ""
 }
 
 func (c *client) do(ctx context.Context, r request) (*result, error) {
@@ -287,6 +294,9 @@ func (c *client) do(ctx context.Context, r request) (*result, error) {
 	res := &result{}
 	if v, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil {
 		res.rateRemaining = &v
+	}
+	if t, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		res.date = t.UTC().Format(time.RFC3339)
 	}
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))

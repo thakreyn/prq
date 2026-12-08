@@ -2,6 +2,7 @@ package ghsync
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -166,28 +167,65 @@ func TestAddedPRDoesNotReplayHistory(t *testing.T) {
 }
 
 // TestThreadReplyIsNotAReview: a reply in a review thread is a COMMENTED
-// review with no summary. It must not move the PR. A review with only line
-// comments (no summary, not replies) still counts.
+// review with no summary. It must not move the PR. A review with no
+// summary but a new line comment still counts, and so does one whose
+// comments sync could not all read.
 func TestThreadReplyIsNotAReview(t *testing.T) {
+	cases := []struct {
+		name    string
+		total   int
+		replies []bool
+		moves   string
+	}{
+		{"one reply", 1, []bool{true}, ""},
+		{"five replies", 5, []bool{true, true, true, true, true}, ""},
+		{"single line comment", 1, []bool{false}, "comment"},
+		{"a reply and a new comment", 2, []bool{true, false}, "comment"},
+		{"more comments than read", 6, []bool{true, true, true, true, true}, "comment"},
+		{"no comments", 0, nil, "comment"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e, st, gh, _ := newEngine(t)
+			p, n := tracked(t, st, gh, "reviewing")
+			comments(reviewAt(n, true, "COMMENTED", "a", ago(time.Hour), ""), c.total, c.replies...)
+			e.RunNow(context.Background())
+			if got := strings.Join(st.actions(p.ID), ","); got != c.moves {
+				t.Fatalf("moves = %q, want %q", got, c.moves)
+			}
+		})
+	}
+}
+
+// TestOlderReviewIsNotLost: a line comment, then a thread reply or a
+// draft, before the next tick. The line comment still moves the PR.
+func TestOlderReviewIsNotLost(t *testing.T) {
+	for _, later := range []string{"reply", "draft"} {
+		t.Run(later, func(t *testing.T) {
+			e, st, gh, _ := newEngine(t)
+			p, n := tracked(t, st, gh, "reviewing")
+			comments(reviewAt(n, true, "COMMENTED", "a", ago(2*time.Hour), ""), 1, false)
+			if later == "reply" {
+				comments(reviewAt(n, true, "COMMENTED", "a", ago(time.Hour), ""), 1, true)
+			} else {
+				reviewAt(n, true, "PENDING", "a", ago(time.Hour), "")
+			}
+			e.RunNow(context.Background())
+			wantMoves(t, st, p.ID, "comment", "waiting_on_author")
+		})
+	}
+}
+
+// TestOldReviewOutsideRecentIsAReply: a review with no summary that is not
+// among the last 20 COMMENTED reviews is treated as a reply: sync cannot
+// tell, and must not invent a move.
+func TestOldReviewOutsideRecentIsAReply(t *testing.T) {
 	e, st, gh, _ := newEngine(t)
 	p, n := tracked(t, st, gh, "reviewing")
-	r := reviewAt(n, true, "COMMENTED", "a", ago(time.Hour), "")
-	n["viewerLatestReview"].(map[string]any)["comments"] = map[string]any{"nodes": []any{
-		map[string]any{"replyTo": map[string]any{"id": "C_1"}},
-	}}
-	_ = r
+	reviewAt(n, true, "COMMENTED", "a", ago(time.Hour), "")
+	n["recent"] = map[string]any{"nodes": []any{}}
 	e.RunNow(context.Background())
 	wantMoves(t, st, p.ID, "", "reviewing")
-
-	e, st, gh, _ = newEngine(t)
-	p, n = tracked(t, st, gh, "reviewing")
-	reviewAt(n, true, "COMMENTED", "a", ago(time.Hour), "")
-	n["viewerLatestReview"].(map[string]any)["comments"] = map[string]any{"nodes": []any{
-		map[string]any{"replyTo": nil},
-		map[string]any{"replyTo": map[string]any{"id": "C_1"}},
-	}}
-	e.RunNow(context.Background())
-	wantMoves(t, st, p.ID, "comment", "waiting_on_author")
 }
 
 // TestOwnPRNotMoved: reviews by the viewer on a PR they wrote move nothing.
@@ -235,8 +273,9 @@ func TestRequestRemovedRules(t *testing.T) {
 	}
 }
 
-// TestWhoseRequestCounts: a re-request to someone else never resumes; a
-// team request counts only when no request names the viewer.
+// TestWhoseRequestCounts: only a request that names the viewer resumes. A
+// request to someone else or to a team never does: code owner rules add
+// teams on their own.
 func TestWhoseRequestCounts(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -244,7 +283,8 @@ func TestWhoseRequestCounts(t *testing.T) {
 		moves string
 	}{
 		{"other person", func(n map[string]any) { timeline(n, "req", "bob", false, ago(time.Hour)) }, ""},
-		{"team only", func(n map[string]any) { timeline(n, "req", "core", true, ago(time.Hour)) }, "resume"},
+		{"team only", func(n map[string]any) { timeline(n, "req", "core", true, ago(time.Hour)) }, ""},
+		{"viewer", func(n map[string]any) { timeline(n, "req", "me", false, ago(time.Hour)) }, "resume"},
 		{"team, viewer named before", func(n map[string]any) {
 			timeline(n, "req", "me", false, ago(10*time.Hour))
 			timeline(n, "req", "core", true, ago(time.Hour))
@@ -291,6 +331,16 @@ func TestReopen(t *testing.T) {
 	e.RunNow(ctx)
 	wantMoves(t, st, p.ID, "drop,reopen", "queued")
 
+	// Dropped by hand, then a team is requested: it stays dropped.
+	e, st, gh, _ = newEngine(t)
+	p, n = tracked(t, st, gh, "queued")
+	timeline(n, "req", "me", false, ago(time.Hour))
+	gh.requested = []map[string]any{n}
+	st.MoveWithData(p.ID, "drop", "", nil)
+	timeline(n, "req", "security", true, time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05Z"))
+	e.RunNow(ctx)
+	wantMoves(t, st, p.ID, "drop", "dropped")
+
 	// Dropped by sync (request removed), then requested again: reopened.
 	e, st, gh, _ = newEngine(t)
 	p, n = tracked(t, st, gh, "queued")
@@ -301,4 +351,43 @@ func TestReopen(t *testing.T) {
 	gh.requested = []map[string]any{n}
 	e.RunNow(ctx)
 	wantMoves(t, st, p.ID, "drop,reopen", "queued")
+}
+
+// TestSameSecondEventNotLost: a review in the same second as the fetch,
+// after GitHub's answer, must not fall behind the mark.
+func TestSameSecondEventNotLost(t *testing.T) {
+	e, st, gh, _ := newEngine(t)
+	p, n := tracked(t, st, gh, "reviewing")
+	// GitHub's clock (the Date header) is t0; the PR changed this second.
+	t0 := time.Now().UTC().Truncate(time.Second)
+	now := t0.Format("2006-01-02T15:04:05Z")
+	gh.header = http.Header{"Date": {t0.Format(http.TimeFormat)}}
+	// A request a second earlier makes the tick save a mark (a no-op move
+	// while reviewing); then something else changed the PR this second.
+	timeline(n, "req", "me", false, t0.Add(-time.Second).Format("2006-01-02T15:04:05Z"))
+	n["updatedAt"] = now
+	e.RunNow(context.Background())
+	if m := st.get(p.ID).SyncedAt; m == nil || !newer(now, *m) {
+		t.Fatalf("mark = %v, want before %s", m, now)
+	}
+	// The review lands in the same second, after the fetch. The next
+	// fetch is in a later second.
+	reviewAt(n, true, "COMMENTED", "a", now, "Notes")
+	gh.header = http.Header{"Date": {t0.Add(time.Second).Format(http.TimeFormat)}}
+	e.RunNow(context.Background())
+	wantMoves(t, st, p.ID, "comment", "waiting_on_author")
+}
+
+func TestSafeMark(t *testing.T) {
+	cases := []struct{ u, now, want string }{
+		{"2026-12-08T10:00:00Z", "2026-12-08T10:00:01Z", "2026-12-08T10:00:00Z"},
+		{"2026-12-08T10:00:00Z", "2026-12-08T10:00:00Z", "2026-12-08T09:59:59Z"},
+		{"2026-12-08T10:00:05Z", "2026-12-08T10:00:00Z", "2026-12-08T10:00:04Z"}, // clocks disagree
+		{"", "2026-12-08T10:00:00Z", ""},
+	}
+	for _, c := range cases {
+		if got := safeMark(c.u, c.now); got != c.want {
+			t.Errorf("safeMark(%q, %q) = %q, want %q", c.u, c.now, got, c.want)
+		}
+	}
 }

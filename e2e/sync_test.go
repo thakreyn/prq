@@ -167,4 +167,13 @@ func TestSyncReviewScenario(t *testing.T) {
 	if d := e.eventData(p.ID, "reopened"); d["source"] != "github" || d["github_event"] != "rerequested" {
 		t.Fatalf("reopen data = %v", d)
 	}
+
+	// A single line comment, then a reply in a thread, before one sync:
+	// the line comment still counts.
+	e.gh.LineComment(api)
+	e.gh.Reply(api)
+	e.run()
+	if p := e.pr(api); p.Status != "waiting_on_author" {
+		t.Fatalf("line comment then reply: %s, want waiting_on_author", p.Status)
+	}
 }

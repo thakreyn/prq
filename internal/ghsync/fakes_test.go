@@ -243,6 +243,7 @@ func (g *fakeGitHub) pr(id, repo string, number int64, state string) map[string]
 		"author":             map[string]any{"login": "alice"},
 		"repository":         map[string]any{"nameWithOwner": repo},
 		"reviews":            map[string]any{"nodes": []any{}},
+		"recent":             map[string]any{"nodes": []any{}},
 		"viewerLatestReview": nil,
 		"timelineItems":      map[string]any{"nodes": []any{}},
 	}
@@ -271,6 +272,11 @@ func reviewAt(n map[string]any, viewer bool, state, sha, at, body string) map[st
 		nodes := n["reviews"].(map[string]any)["nodes"].([]any)
 		n["reviews"] = map[string]any{"nodes": append(nodes, r)}
 	}
+	if state == "COMMENTED" {
+		// The same map: a test sets "comments" on r to shape the reply check.
+		nodes := n["recent"].(map[string]any)["nodes"].([]any)
+		n["recent"] = map[string]any{"nodes": append(nodes, r)}
+	}
 	if viewer {
 		n["viewerLatestReview"] = r
 	}
@@ -283,6 +289,20 @@ func bump(n map[string]any, at string) {
 	if u, _ := n["updatedAt"].(string); newer(at, u) {
 		n["updatedAt"] = at
 	}
+}
+
+// comments sets the first comments of review r: true for a reply in an
+// existing thread, false for a new comment. total is the comment count.
+func comments(r map[string]any, total int, replies ...bool) {
+	nodes := []any{}
+	for _, reply := range replies {
+		var to any
+		if reply {
+			to = map[string]any{"id": "C_1"}
+		}
+		nodes = append(nodes, map[string]any{"replyTo": to})
+	}
+	r["comments"] = map[string]any{"totalCount": total, "nodes": nodes}
 }
 
 // timeline adds a review request ("req") or removal ("rm") for a user

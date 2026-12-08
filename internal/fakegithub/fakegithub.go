@@ -38,8 +38,9 @@ type Review struct {
 	ID          string
 	ByViewer    bool
 	State       string // APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED
-	Body        string // the summary; "" for a reply in a thread
+	Body        string // the summary; "" for a reply or a single comment
 	Reply       bool   // only a reply in an existing review thread
+	Line        bool   // a single new line comment with no summary
 	SubmittedAt string
 	SHA         string
 }
@@ -134,6 +135,12 @@ func (s *Server) RemoveRequest(id string) error {
 // stores as a COMMENTED review with no summary.
 func (s *Server) Reply(id string) error {
 	return s.addReview(id, Review{ByViewer: true, State: "COMMENTED", Reply: true, SHA: "abc123"})
+}
+
+// LineComment records "Add single comment" by the viewer: a COMMENTED
+// review with no summary and one new line comment.
+func (s *Server) LineComment(id string) error {
+	return s.addReview(id, Review{ByViewer: true, State: "COMMENTED", Line: true, SHA: "abc123"})
 }
 
 // Review records a review with a summary on the PR, by the viewer when
@@ -317,24 +324,28 @@ func (s *Server) node(p *PR) map[string]any {
 		}
 		return v
 	}
-	reviews := []any{}
+	reviews, recent := []any{}, []any{}
 	var latest any
 	for _, r := range p.Reviews {
 		rv := map[string]any{"id": r.ID, "viewerDidAuthor": r.ByViewer, "state": r.State, "body": r.Body,
 			"submittedAt": r.SubmittedAt, "commit": map[string]any{"oid": r.SHA}}
 		reviews = append(reviews, rv)
-		if r.ByViewer {
-			l := map[string]any{}
-			for k, v := range rv {
-				l[k] = v
+		if r.State == "COMMENTED" {
+			cs := []any{}
+			switch {
+			case r.Reply:
+				cs = append(cs, map[string]any{"replyTo": map[string]any{"id": "PRRC_parent"}})
+			case r.Line:
+				cs = append(cs, map[string]any{"replyTo": nil})
 			}
-			var reply any
-			if r.Reply {
-				reply = map[string]any{"id": "PRRC_parent"}
-			}
-			l["comments"] = map[string]any{"nodes": []any{map[string]any{"replyTo": reply}}}
-			latest = l
+			recent = append(recent, map[string]any{"id": r.ID, "comments": map[string]any{"totalCount": len(cs), "nodes": cs}})
 		}
+		if r.ByViewer {
+			latest = rv
+		}
+	}
+	if len(recent) > 20 {
+		recent = recent[len(recent)-20:]
 	}
 	timeline := []any{}
 	for _, rq := range p.Requests {
@@ -351,6 +362,7 @@ func (s *Server) node(p *PR) map[string]any {
 		"author":             map[string]any{"login": p.Author},
 		"repository":         map[string]any{"nameWithOwner": p.Repo},
 		"reviews":            map[string]any{"nodes": reviews},
+		"recent":             map[string]any{"nodes": recent},
 		"viewerLatestReview": latest,
 		"timelineItems":      map[string]any{"nodes": timeline},
 	}
@@ -363,6 +375,7 @@ func (s *Server) node(p *PR) map[string]any {
 //	POST /_fake/review  {"id","by_viewer","state","sha"}
 //	POST /_fake/unrequest {"id"}   (the author removes the viewer's request)
 //	POST /_fake/reply   {"id"}      (the viewer replies in a review thread)
+//	POST /_fake/line    {"id"}      (the viewer adds a single line comment)
 //	POST /_fake/close   {"id","merged"}
 //	POST /_fake/fail    {"mode"}  ("" to succeed again)
 //	GET  /_fake/requests          -> {"count"}
@@ -406,6 +419,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		err = s.RemoveRequest(in.ID)
 	case "/_fake/reply":
 		err = s.Reply(in.ID)
+	case "/_fake/line":
+		err = s.LineComment(in.ID)
 	case "/_fake/close":
 		err = s.Close(in.ID, in.Merged)
 	case "/_fake/fail":

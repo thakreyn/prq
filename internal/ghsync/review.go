@@ -16,8 +16,8 @@ import (
 //	  you have not reviewed
 //
 // Nothing else moves a PR: not a push, not a draft (pending) review, not a
-// dismissed review, not a reply in a review thread. A PR the viewer wrote
-// is never moved by review events.
+// dismissed review, not a reply in a review thread, not a request to a
+// team. A PR the viewer wrote is never moved by review events.
 
 // Values of "github_event" in the data of sync's moves.
 const (
@@ -110,25 +110,30 @@ func (n *prNode) reviewEvents(viewer, floor string) []ghEvent {
 }
 
 // threadReply reports whether a COMMENTED review by the viewer is only a
-// reply in a review thread (GitHub stores each reply as a review). That is
-// a review with no summary whose comments are all replies. Replies are
-// read only for viewerLatestReview, so an older review with no summary
-// counts as a reply: when a tick sees several, the latest decides.
+// reply in a review thread (GitHub stores each reply as a review): a
+// review with no summary whose comments are all replies. A review with no
+// summary and only line comments ("Add single comment") is a real review.
+// If sync could not read all the review's comments, it counts as a real
+// review; if the review is older than the last 20 COMMENTED reviews, as a
+// reply, so an old review never moves the PR.
 func (n *prNode) threadReply(r *review) bool {
 	if strings.TrimSpace(r.Body) != "" {
 		return false
 	}
-	l := n.ViewerLatestReview
-	if l == nil || l.ID == "" || l.ID != r.ID || l.Comments == nil {
-		return true
-	}
-	if len(l.Comments.Nodes) == 0 {
-		return false // an empty review is still a review
-	}
-	for _, c := range l.Comments.Nodes {
-		if c.ReplyTo == nil {
+	for _, rr := range n.Recent.Nodes {
+		if rr.ID == "" || rr.ID != r.ID {
+			continue
+		}
+		c := rr.Comments
+		if len(c.Nodes) == 0 || c.TotalCount > len(c.Nodes) {
 			return false
 		}
+		for _, cm := range c.Nodes {
+			if cm.ReplyTo == nil {
+				return false
+			}
+		}
+		return true
 	}
 	return true
 }
