@@ -205,7 +205,13 @@ Sync keeps the queue in step with GitHub, so you don't have to add review reques
 
 1. Install the [GitHub CLI](https://cli.github.com) and log in: `brew install gh`, then `gh auth login`. Read access is enough: the classic `repo` scope for private repositories, or a fine-grained token with *Pull requests: Read*.
 2. Run `make install` again (after installing `gh`), so the launchd plist records where `gh` is. launchd starts prq with no `PATH`, so it would not find `gh` otherwise.
-3. Hover the sync icon at the end of the stats line on the dashboard and switch it **On**. prq syncs at once, then every 2 minutes.
+3. Check it: `~/.local/bin/prq sync check` should print `GitHub sync check: ok (ok)` and your GitHub login. If not, it prints the command that fixes it.
+4. Hover the sync icon at the end of the stats line on the dashboard and switch it **On**. prq syncs at once, then every 2 minutes.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sync-ok-dark.png">
+  <img alt="The sync popover on the dashboard: GitHub sync switched on, 'Up to date with GitHub.', 'Synced just now · 6 tracked', and Learn more and Sync now." src="docs/images/sync-ok-light.png" width="600">
+</picture>
 
 The choice is saved in the database, like the greeting name, so it survives restarts and reinstalls. `-sync` or `PRQ_SYNC=on` sets the default for a fresh database; a choice made in the dashboard wins over them. To check the setup from the terminal, run `prq sync check`.
 
