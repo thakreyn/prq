@@ -168,7 +168,7 @@ queued | reviewing | waiting_on_author ──drop──▶ dropped
 done | dropped ──reopen──▶ queued
 ```
 
-Every move is recorded as an event. With [GitHub sync](#github-sync) on, sync makes some of these moves too: it adds PRs (an `added` event) and moves them to `done` or `dropped` when they are merged or closed on GitHub (picking a queued PR first if you had reviewed it). Events made by sync carry `"source": "github"` in their `data`, so the log and analytics can tell them from your clicks. Sync only makes moves the state machine allows, and never undoes one of yours: it acts only on GitHub changes newer than its last look at the PR.
+Every move is recorded as an event. With [GitHub sync](#github-sync) on, sync makes some of these moves too: it adds PRs (an `added` event), moves them as you review on GitHub and as your review is requested again, and moves them to `done` or `dropped` when they are merged or closed on GitHub (picking a queued PR first if you had reviewed it). Events made by sync carry `"source": "github"` in their `data`, so the log and analytics can tell them from your clicks. Sync only makes moves the state machine allows, and never undoes one of yours: it acts only on GitHub changes newer than its last look at the PR.
 
 ## Using it from an agent
 
@@ -226,7 +226,7 @@ The token is **never written to the database** (agents can read all of it throug
 On each sync, prq sends one GraphQL request to `https://api.github.com/graphql` (a few more for very large queues). It reads:
 
 - your login and how much of the hourly rate limit is left;
-- open pull requests with `review-requested:@me` (in unarchived repositories, oldest first, up to 250): for each, its URL, title, author, state, timestamps, the reviews on it and when your review was requested;
+- open pull requests with `review-requested:@me` (in unarchived repositories, oldest first, up to 250): for each, its URL, title, author, state, timestamps, the reviews on it (with their summaries, and whether your latest review only replies in existing threads) and when review requests were made or removed;
 - the same fields for the GitHub PRs already in your queue that are still open in prq.
 
 Then:
@@ -234,12 +234,22 @@ Then:
 | On GitHub | In prq |
 |---|---|
 | Your review is requested on a PR not in the queue | Added as `queued`, P2, with title, repo, number and author. `created_at` is when your review was requested, so waits start then. |
+| You comment, request changes or approve | `waiting_on_author` (picked first if it was still queued). An approved PR waits there for the merge. |
+| Your review is requested again | `reviewing` (resumed), if it was waiting on the author |
+| Your review request is removed before you reviewed | `dropped`, if it was still queued |
+| Your review is requested again on a PR that is `done` or `dropped` in prq | `queued` (reopened) |
 | A PR you reviewed is merged or closed | `done` (picked first if it was still queued) |
 | A PR you did not review is merged or closed | `dropped` |
 
-PRs you added by hand are matched by host, repository (ignoring case) and number, not by link, so a `…/pull/481/files` link is not added twice. Moves are logged with `"source": "github"`. If you move a PR yourself, sync leaves it alone: it only acts on GitHub changes after its last look, so a PR you reopen stays open.
+A push alone does not move a PR: only a new review request does. Draft (pending) reviews, dismissed reviews and replies in review threads move nothing, and neither do reviews on PRs you wrote. A request counts only when it names you, or when it names a team and no request names you (prq cannot tell which teams you are on).
 
-Phase 1 does **not**: move PRs on review activity (commenting, requesting changes, approving, re-requests), set priorities, write anything to GitHub, or sync GitLab or Bitbucket. Those may come later ([#12](https://github.com/thakreyn/prq/issues/12)).
+PRs you added by hand are matched by host, repository (ignoring case) and number, not by link, so a `…/pull/481/files` link is not added twice. Moves are logged with `"source": "github"` and a `github_event` that says why.
+
+If you move a PR yourself, sync leaves it alone. It only acts on GitHub changes after both its last look at the PR and your last move of it (a pick, comment, resume, done, drop or reopen, from the dashboard or an agent). So if you resume a PR by hand right after reviewing, the next sync does not move it back, and a PR you drop while it is still requested is only reopened for a request made after you dropped it. A PR sync sees for the first time, or that you added by hand, starts from what GitHub shows then: its earlier reviews are history and move nothing.
+
+Times in the review analytics come from when sync saw a change, not from GitHub. A PR you review entirely on GitHub is picked and commented in the same sync, so that round shows a review time of zero.
+
+Sync does **not**: move PRs on pushes or draft reviews, set priorities, write anything to GitHub, or sync GitLab or Bitbucket. Those may come later ([#12](https://github.com/thakreyn/prq/issues/12)).
 
 ### Rate use
 

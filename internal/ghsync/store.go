@@ -15,6 +15,10 @@ type PR struct {
 	RemoteID      *string // GitHub node ID
 	LastReviewSHA *string // head commit of the user's latest review
 	SyncedAt      *string // store.TimeFormat; a GitHub time, see Engine.update
+	// LastManualMove is the time of the latest state move sync did not
+	// make (store.TimeFormat, local clock), or "" for none. Set by
+	// ListTrackedGitHub and FindByRepoNumber.
+	LastManualMove string
 }
 
 // NewPR is a PR to add from GitHub. It maps onto store.NewPR with Repo,
@@ -47,9 +51,10 @@ type Store interface {
 	// state machine does not allow the move.
 	MoveWithData(id int64, action, note string, data map[string]any) (*PR, error)
 	// FindByRepoNumber returns an error wrapping store.ErrNotFound when none.
+	// Like ListTrackedGitHub, it fills in LastManualMove.
 	FindByRepoNumber(host, repo string, number int64) (*PR, error)
 	// ListTrackedGitHub lists github.com PRs in queued, reviewing or
-	// waiting_on_author.
+	// waiting_on_author, with LastManualMove.
 	ListTrackedGitHub() ([]*PR, error)
 	SetSyncFields(id int64, remoteID, lastReviewSHA *string, syncedAt string) error
 	RecordSyncRun(SyncRun) error

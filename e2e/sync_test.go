@@ -1,8 +1,10 @@
 package e2e
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/thakreyn/prq/internal/fakegithub"
 	"github.com/thakreyn/prq/internal/ghsync"
 )
 
@@ -103,5 +105,66 @@ func TestNoTokenEndToEnd(t *testing.T) {
 	}
 	if n := e.gh.Requests(); n != 0 {
 		t.Fatalf("%d requests reached GitHub without a token", n)
+	}
+}
+
+// TestSyncReviewScenario runs phase 2 against the real store, engine and
+// API: a PR goes round a review on GitHub, and another is unrequested and
+// requested again.
+func TestSyncReviewScenario(t *testing.T) {
+	e := newEnv(t, ghsync.Config{})
+	var cfg map[string]any
+	if code := e.do("PUT", "/api/config", map[string]any{"sync": true}, &cfg); code != 200 {
+		t.Fatalf("PUT sync:true = %d", code)
+	}
+	waitFor(t, "the first sync", func() bool { return e.sync().LastRun != nil })
+
+	step := func(what, wantStatus, wantEvent string) {
+		t.Helper()
+		if s := e.run(); s.Code != ghsync.CodeOK {
+			t.Fatalf("%s: run = %+v", what, s)
+		}
+		p := e.pr(fakegithub.ID("acme/shop", 12))
+		if p.Status != wantStatus {
+			t.Fatalf("%s: status %s, want %s", what, p.Status, wantStatus)
+		}
+		if wantEvent != "" {
+			if d := e.events(p.ID)[0]; !strings.Contains(string(d.Data), `"github_event":"`+wantEvent+`"`) {
+				t.Fatalf("%s: newest event %s %s, want github_event %s", what, d.Type, d.Data, wantEvent)
+			}
+		}
+	}
+
+	shop := e.gh.RequestReview("acme/shop", 12, "Refund flow", "alice")
+	step("requested", "queued", "")
+	e.gh.Review(shop, true, "CHANGES_REQUESTED", "aaa")
+	step("changes requested", "waiting_on_author", "review_changes_requested")
+	e.gh.Reply(shop)
+	step("thread reply", "waiting_on_author", "review_changes_requested")
+	e.gh.RequestReview("acme/shop", 12, "", "")
+	step("requested again", "reviewing", "rerequested")
+	e.gh.Review(shop, true, "APPROVED", "bbb")
+	step("approved", "waiting_on_author", "review_approved")
+	e.gh.Close(shop, true)
+	step("merged", "done", "merged")
+	if got := len(e.events(e.pr(shop).ID)); got != 6 { // added, picked, commented, resumed, commented, done
+		t.Fatalf("%d events, want 6: %+v", got, e.events(e.pr(shop).ID))
+	}
+
+	api := e.gh.RequestReview("acme/api", 3, "Rate limits", "bob")
+	e.run()
+	e.gh.RemoveRequest(api)
+	e.run()
+	if p := e.pr(api); p.Status != "dropped" {
+		t.Fatalf("unrequested: %s, want dropped", p.Status)
+	}
+	e.gh.RequestReview("acme/api", 3, "", "")
+	e.run()
+	p := e.pr(api)
+	if p.Status != "queued" {
+		t.Fatalf("requested again: %s, want queued", p.Status)
+	}
+	if d := e.eventData(p.ID, "reopened"); d["source"] != "github" || d["github_event"] != "rerequested" {
+		t.Fatalf("reopen data = %v", d)
 	}
 }

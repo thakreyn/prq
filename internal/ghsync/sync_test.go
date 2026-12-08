@@ -12,11 +12,9 @@ func TestAddsRequestedPR(t *testing.T) {
 	e, st, gh, _ := newEngine(t)
 	requested := ago(3 * time.Hour)
 	n := gh.pr("PR_1", "acme/api", 481, "OPEN")
-	n["timelineItems"] = map[string]any{"nodes": []any{
-		map[string]any{"createdAt": ago(5 * time.Hour), "requestedReviewer": map[string]any{"login": "bob"}},
-		map[string]any{"createdAt": requested, "requestedReviewer": map[string]any{"login": "me"}},
-		map[string]any{"createdAt": ago(time.Hour), "requestedReviewer": map[string]any{"slug": "team"}},
-	}}
+	timeline(n, "req", "bob", false, ago(5*time.Hour))
+	timeline(n, "req", "me", false, requested)
+	timeline(n, "req", "team", true, ago(time.Hour))
 	gh.requested = []map[string]any{n}
 
 	s := e.RunNow(context.Background())

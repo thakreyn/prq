@@ -23,20 +23,27 @@ const (
 	maxBody        = 10 << 20
 )
 
-// prFragment is everything phase 1 reads about a PR. Phase 2 adds fields
-// here (head commit, pending reviews, review requests) for review-driven
-// moves; the request count stays the same.
+// prFragment is everything sync reads about a PR. Phase 2 added the review
+// bodies, the replies in the viewer's latest review and removed review
+// requests; the request count stays the same.
+//
+// Replies are read only under viewerLatestReview: under every review they
+// would cost about 100 rate-limit points a request instead of 2 or 3.
 const prFragment = `
 fragment pr on PullRequest {
   id number url title state createdAt updatedAt closedAt mergedAt
   author { login }
   repository { nameWithOwner }
   reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
-    nodes { viewerDidAuthor state submittedAt commit { oid } }
+    nodes { id viewerDidAuthor state body submittedAt commit { oid } }
   }
-  viewerLatestReview { state submittedAt commit { oid } }
-  timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {
-    nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } }
+  viewerLatestReview { id state body submittedAt commit { oid } comments(first: 5) { nodes { replyTo { id } } } }
+  timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT], last: 30) {
+    nodes {
+      __typename
+      ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } ... on Team { slug } } }
+      ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ... on User { login } ... on Team { slug } } }
+    }
   }
 }`
 
@@ -61,22 +68,52 @@ type prNode struct {
 	} `json:"reviews"`
 	ViewerLatestReview *review `json:"viewerLatestReview"`
 	TimelineItems      struct {
-		Nodes []struct {
-			CreatedAt         string `json:"createdAt"`
-			RequestedReviewer *struct {
-				Login string `json:"login"`
-			} `json:"requestedReviewer"`
-		} `json:"nodes"`
+		Nodes []timelineItem `json:"nodes"`
 	} `json:"timelineItems"`
 }
 
+// timelineItem is a ReviewRequestedEvent or a ReviewRequestRemovedEvent.
+type timelineItem struct {
+	Typename          string `json:"__typename"`
+	CreatedAt         string `json:"createdAt"`
+	RequestedReviewer *struct {
+		Login string `json:"login"` // a user
+		Slug  string `json:"slug"`  // a team
+	} `json:"requestedReviewer"`
+}
+
+const (
+	requestedEvent = "ReviewRequestedEvent"
+	removedEvent   = "ReviewRequestRemovedEvent"
+)
+
+// names reports whether the item names the viewer.
+func (it timelineItem) names(viewer string) bool {
+	return it.RequestedReviewer != nil && it.RequestedReviewer.Login != "" && strings.EqualFold(it.RequestedReviewer.Login, viewer)
+}
+
+// team reports whether the item names a team.
+func (it timelineItem) team() bool {
+	return it.RequestedReviewer != nil && it.RequestedReviewer.Slug != ""
+}
+
 type review struct {
+	ID              string `json:"id"`
 	ViewerDidAuthor bool   `json:"viewerDidAuthor"`
 	State           string `json:"state"`
+	Body            string `json:"body"`
 	SubmittedAt     string `json:"submittedAt"`
 	Commit          *struct {
 		OID string `json:"oid"`
 	} `json:"commit"`
+	// Comments is read only for viewerLatestReview.
+	Comments *struct {
+		Nodes []struct {
+			ReplyTo *struct {
+				ID string `json:"id"`
+			} `json:"replyTo"`
+		} `json:"nodes"`
+	} `json:"comments"`
 }
 
 func (r *review) sha() string {
@@ -106,16 +143,17 @@ func (n *prNode) viewerReview() (sha string, ok bool) {
 
 // requestedAt is when the viewer's review was last requested: the latest
 // request naming them, else the latest request at all (a team they are
-// on), else "" for unknown.
+// on), else "" for unknown. Only add uses it, for created_at, where a
+// rough time is better than none.
 func (n *prNode) requestedAt(viewer string) string {
 	var fallback string
 	items := n.TimelineItems.Nodes
 	for i := len(items) - 1; i >= 0; i-- {
 		it := items[i]
-		if it.CreatedAt == "" {
+		if it.Typename != requestedEvent || it.CreatedAt == "" {
 			continue
 		}
-		if it.RequestedReviewer != nil && strings.EqualFold(it.RequestedReviewer.Login, viewer) {
+		if it.names(viewer) {
 			return it.CreatedAt
 		}
 		if fallback == "" {
@@ -123,6 +161,29 @@ func (n *prNode) requestedAt(viewer string) string {
 		}
 	}
 	return fallback
+}
+
+// viewerRequests returns the times the viewer's review was requested, for
+// review moves. A request to another person never counts. A request to a
+// team counts only when no request names the viewer: sync cannot tell
+// which teams the viewer is on.
+func (n *prNode) viewerRequests(viewer string) []string {
+	var mine, teams []string
+	for _, it := range n.TimelineItems.Nodes {
+		if it.Typename != requestedEvent || it.CreatedAt == "" {
+			continue
+		}
+		switch {
+		case it.names(viewer):
+			mine = append(mine, it.CreatedAt)
+		case it.team():
+			teams = append(teams, it.CreatedAt)
+		}
+	}
+	if len(mine) > 0 {
+		return mine
+	}
+	return teams
 }
 
 // lookup is a tracked PR with no remote ID yet, found by owner/name/number.
