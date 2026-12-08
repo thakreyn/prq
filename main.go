@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -20,30 +21,94 @@ import (
 
 	"github.com/thakreyn/prq/docs"
 	"github.com/thakreyn/prq/internal/api"
+	"github.com/thakreyn/prq/internal/ghsync"
 	"github.com/thakreyn/prq/internal/store"
+	"github.com/thakreyn/prq/internal/syncstore"
 	"github.com/thakreyn/prq/web"
 )
 
+// options are the command-line flags.
+type options struct {
+	addr, db, name string
+	version        bool
+	sync, syncSet  bool // syncSet: -sync was given, so it wins over PRQ_SYNC
+	tokenCmd       string
+	syncInterval   time.Duration
+	args           []string // what is left: empty, or "sync check"
+}
+
+// parseFlags reads flags from args. Flags may come before or after the
+// sync check subcommand: prq -db x sync check and prq sync check -db x
+// both work.
+func parseFlags(args []string, stderr io.Writer) (*options, error) {
+	o := &options{}
+	fs := flag.NewFlagSet("prq", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&o.addr, "addr", "127.0.0.1:7777", "listen address")
+	fs.StringVar(&o.db, "db", "~/.prq/prq.db", "SQLite database file")
+	fs.StringVar(&o.name, "name", "", "name for the dashboard greeting (default $PRQ_NAME)")
+	fs.BoolVar(&o.version, "version", false, "print the version and exit")
+	fs.BoolVar(&o.sync, "sync", false, "sync with GitHub when nothing is saved from the dashboard (default $PRQ_SYNC, else off)")
+	fs.StringVar(&o.tokenCmd, "github-token-cmd", "gh auth token", "command that prints a GitHub token (PRQ_GITHUB_TOKEN wins when set)")
+	fs.DurationVar(&o.syncInterval, "sync-interval", 2*time.Minute, "time between syncs with GitHub (at least 30s)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "usage: prq [flags]             serve the queue")
+		fmt.Fprintln(stderr, "       prq [flags] sync check  check GitHub sync and print the fix")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	rest := fs.Args()
+	if len(rest) >= 2 && rest[0] == "sync" && rest[1] == "check" {
+		if err := fs.Parse(rest[2:]); err != nil {
+			return nil, err
+		}
+		if fs.NArg() > 0 {
+			return nil, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		}
+		rest = []string{"sync", "check"}
+	} else if len(rest) > 0 {
+		fs.Usage()
+		return nil, fmt.Errorf("unknown command %q", strings.Join(rest, " "))
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "sync" {
+			o.syncSet = true
+		}
+	})
+	o.args = rest
+	return o, nil
+}
+
 func main() {
-	addr := flag.String("addr", "127.0.0.1:7777", "listen address")
-	dbPath := flag.String("db", "~/.prq/prq.db", "SQLite database file")
-	name := flag.String("name", "", "name for the dashboard greeting (default $PRQ_NAME)")
-	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Parse()
+	o, err := parseFlags(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "prq:", err)
+		os.Exit(2)
+	}
 
 	ver := version()
-	if *showVersion {
+	if o.version {
 		fmt.Println("prq", ver)
 		return
 	}
 
-	path := *dbPath
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			log.Fatal(err)
-		}
-		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if len(o.args) > 0 { // sync check
+		code := syncCheck(ctx, o, os.Getenv, os.Stdout)
+		stop()
+		os.Exit(code)
+	}
+
+	path, err := expandHome(o.db)
+	if err != nil {
+		log.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		log.Fatal(err)
@@ -57,20 +122,29 @@ func main() {
 
 	// A bad name is cosmetic: warn and carry on, rather than exit and have
 	// launchd restart prq in a loop.
-	greeting, err := store.CleanName(greetingName(*name, os.Getenv("PRQ_NAME")))
+	greeting, err := store.CleanName(greetingName(o.name, os.Getenv("PRQ_NAME")))
 	if err != nil {
 		log.Printf("ignoring -name / PRQ_NAME: %v", err)
 		greeting = ""
 	}
 
+	cfg, err := syncConfig(o, os.Getenv, syncstore.New(st), log.Printf)
+	if err != nil {
+		log.Fatal(err)
+	}
+	engine := ghsync.New(cfg)
+	engineDone := make(chan struct{})
+	go func() {
+		defer close(engineDone)
+		engine.Start(ctx)
+	}()
+
 	static, err := fs.Sub(web.FS, "static")
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Addr: *addr, Handler: api.Handler(st, static, docs.API, greeting, ver, nil), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: o.addr, Handler: api.Handler(st, static, docs.API, greeting, ver, engine), ReadHeaderTimeout: 10 * time.Second}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -78,10 +152,32 @@ func main() {
 		srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("prq %s listening on http://%s (db %s)", ver, *addr, path)
+	log.Printf("prq %s listening on http://%s (db %s, github sync %s)", ver, o.addr, path, onOff(engine.Status().Enabled))
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	// The engine stops with ctx; wait so no sync write races st.Close.
+	<-engineDone
+	log.Printf("prq stopped")
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}
+
+// expandHome turns a leading ~ into the home directory.
+func expandHome(path string) (string, error) {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, strings.TrimPrefix(path, "~")), nil
+	}
+	return path, nil
 }
 
 // greetingName picks the dashboard greeting name: the -name flag, or

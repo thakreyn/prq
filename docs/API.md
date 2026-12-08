@@ -48,7 +48,7 @@ prq tracks the pull requests waiting for my review. It runs on this machine only
 | `closed_at` | Time the PR moved to `done` or `dropped`. Cleared on `reopen`. |
 | `remote_id` | GitHub's node ID for the PR, set by [GitHub sync](#github-sync). `null` for PRs sync has not seen. |
 | `last_review_sha` | Head commit of the PR at my latest review on GitHub, as sync last saw it. `null` until sync sees a review. |
-| `synced_at` | Last time sync updated this PR from GitHub. `null` for PRs sync has not touched. |
+| `synced_at` | A GitHub time: the PR's last update on GitHub that sync has handled. Sync only acts on changes after it, so it never undoes a move you made. Not a local clock time. `null` for PRs sync has not handled. |
 
 Project and tag names are case-insensitive: `Storefront` and `storefront` are the same project. The name keeps the casing of first use.
 
@@ -119,7 +119,7 @@ Every write to a PR records one or more events. They form the audit log used for
 
 `from_status` and `to_status` are set on state moves and `null` otherwise. `note` holds the optional `note` sent with the request.
 
-Events made by [GitHub sync](#github-sync) rather than a person carry `"source": "github"` in `data`, for example `{"source": "github"}` on a `done` event, so the audit log and queries can tell synced moves from clicks:
+Events made by [GitHub sync](#github-sync) rather than a person carry `"source": "github"` in `data`, so the audit log and queries can tell synced moves from clicks. An `added` event from sync holds the PR plus `"source": "github"`. A move sync made because a PR was merged or closed holds `{"source": "github", "github_state": "merged", "github_at": "2026-12-07T09:30:00Z"}` (`github_state` is `merged` or `closed`; `github_at` is when it happened on GitHub). When sync picks a queued PR on the way to `done`, the `picked` event carries the same data.
 
 ```sql
 SELECT * FROM events WHERE json_extract(data, '$.source') = 'github';
@@ -242,7 +242,7 @@ The numbers behind the dashboard header. Optional `?project=name`.
 
 ### GitHub sync
 
-prq can keep the queue in step with GitHub: it adds PRs whose review is requested of me and moves tracked PRs as reviews happen. Sync is opt-in and can be switched on and off with `PUT /api/config` (`{"sync": true}`) or from the sync icon on the dashboard. Builds without the sync engine report `"code": "disabled"` with the message `GitHub sync is not available in this build`, and refuse `{"sync": true}` with `409`.
+prq can keep the queue in step with GitHub: it adds PRs whose review is requested of me, and moves tracked PRs to `done` (if I reviewed them) or `dropped` (if I did not) when they are merged or closed on GitHub. It does not yet move PRs on review activity. It only reads from GitHub. Sync is opt-in, off on a fresh database, and can be switched on and off with `PUT /api/config` (`{"sync": true}`) or from the sync icon on the dashboard. Builds without the sync engine report `"code": "disabled"` with the message `GitHub sync is not available in this build`, and refuse `{"sync": true}` with `409`.
 
 #### `GET /api/sync` - sync status
 
@@ -251,7 +251,7 @@ prq can keep the queue in step with GitHub: it adds PRs whose review is requeste
   "enabled": true,
   "state": "error",
   "code": "token_invalid",
-  "message": "Your GitHub token expired or was revoked.",
+  "message": "The GitHub token has expired or been revoked.",
   "fix": { "command": "gh auth refresh" },
   "last_run": "2026-12-07T09:30:00Z",
   "next_run": "2026-12-07T09:32:00Z",
@@ -284,11 +284,13 @@ prq can keep the queue in step with GitHub: it adds PRs whose review is requeste
 | `rate_limited` | `warn` | GitHub's rate limit was hit; sync is paused until the time in `message`. | None; it resumes by itself. |
 | `offline` | `warn` | GitHub can't be reached. Sync retries by itself. | `POST /api/sync/run` to retry now. |
 
-When a user asks why their GitHub PRs are not showing up, read this and pass on `message` and `fix`.
+When the token comes from `PRQ_GITHUB_TOKEN` rather than `gh`, `token_invalid` and `no_access` have no `fix`: the message says to replace that token. While sync is off, `message` is `Sync with GitHub is off.`
+
+When a user asks why their GitHub PRs are not showing up, read this and pass on `message` and `fix`. `prq sync check` in a terminal runs the same token and access checks.
 
 #### `POST /api/sync/run` - sync now
 
-Re-reads the token, syncs once and returns the new status, as for `GET /api/sync`, with `200`. The request waits for the run to finish. Use it after fixing a token problem, so the fix takes effect without a restart. Problems with GitHub show up in the returned status (`code`, `message`, `fix`), not as an HTTP error. In a build without sync it returns the `disabled` status above.
+Re-reads the token, syncs once and returns the new status, as for `GET /api/sync`, with `200`. While sync is off, or paused for GitHub's rate limit, it sends nothing to GitHub and only returns the status. The request waits for the run to finish. Use it after fixing a token problem, so the fix takes effect without a restart. Problems with GitHub show up in the returned status (`code`, `message`, `fix`), not as an HTTP error. In a build without sync it returns the `disabled` status above.
 
 ```bash
 curl -s -X POST localhost:7777/api/sync/run
@@ -427,9 +429,20 @@ CREATE TABLE prs (
   updated_at TEXT NOT NULL,
   picked_at  TEXT,
   closed_at  TEXT,
-  remote_id       TEXT,  -- GitHub sync; NULL for PRs not synced
+  remote_id       TEXT,  -- GitHub sync (schema v1); NULL for PRs not synced
   last_review_sha TEXT,
-  synced_at       TEXT
+  synced_at       TEXT   -- a GitHub time, see the PR fields above
+);
+CREATE UNIQUE INDEX prs_remote_id ON prs(remote_id);
+
+CREATE TABLE sync_runs (    -- one row per sync, the newest 500 kept; never holds the token
+  id             INTEGER PRIMARY KEY,
+  started_at     TEXT NOT NULL,
+  finished_at    TEXT NOT NULL,
+  code           TEXT NOT NULL,             -- a GET /api/sync code, e.g. ok, offline
+  error          TEXT NOT NULL DEFAULT '',
+  added          INTEGER NOT NULL DEFAULT 0,
+  rate_remaining INTEGER
 );
 
 CREATE TABLE settings (     -- key/value; "name" is the greeting name, "github_sync" is on/off
@@ -455,6 +468,8 @@ CREATE TABLE events (
   created_at  TEXT NOT NULL
 );
 ```
+
+The database is at schema version 1 (`PRAGMA user_version`). Version 1 added the three sync columns, `prs_remote_id` and `sync_runs`; an older prq ignores them.
 
 Timestamps are stored as RFC 3339 UTC text, so SQLite's `unixepoch()` and `julianday()` work on them directly.
 

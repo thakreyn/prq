@@ -7,6 +7,11 @@
 # XML-escaped and never pass through sed or the shell, so any name is safe.
 # Without PRQ_NAME the -name argument is left out. The file is written to a
 # temp file first, so a failure never leaves a broken plist behind.
+#
+# launchd starts prq with no PATH, so `gh` would not be found for GitHub sync.
+# The absolute path of gh found now is recorded as -github-token-cmd. Without
+# gh the argument is left out, and prq sync check explains what to do.
+# No token is ever written here: the plist is world-readable (0644).
 set -euo pipefail
 
 out=${1:?usage: scripts/plist.sh OUTPUT}
@@ -27,10 +32,21 @@ if [ -n "$name" ]; then
   fi
 fi
 
+# The GitHub CLI, for sync's token. Paths with quotes are not recorded:
+# prq splits -github-token-cmd on spaces, with quotes grouping words.
+gh_cmd=""
+gh=$(command -v gh 2>/dev/null || true)
+case "$gh" in
+  /*\'*|/*\"*) echo "note: not recording gh at $gh (quotes in the path); GitHub sync will look for gh on PATH" >&2 ;;
+  /*\ *) gh_cmd="\"$gh\" auth token" ;;
+  /*) gh_cmd="$gh auth token" ;;
+  *) echo "note: gh (GitHub CLI) not found; for GitHub sync, install it (brew install gh) and run make install again" >&2 ;;
+esac
+
 tmp=$(mktemp "$out.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 
-PLIST_HOME=$HOME PLIST_NAME=$name awk '
+PLIST_HOME=$HOME PLIST_NAME=$name PLIST_GH=$gh_cmd awk '
   function esc(s) {
     gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s)
     return s
@@ -44,9 +60,10 @@ PLIST_HOME=$HOME PLIST_NAME=$name awk '
     }
     return out line
   }
-  BEGIN { home = esc(ENVIRON["PLIST_HOME"]); name = esc(ENVIRON["PLIST_NAME"]) }
+  BEGIN { home = esc(ENVIRON["PLIST_HOME"]); name = esc(ENVIRON["PLIST_NAME"]); gh = esc(ENVIRON["PLIST_GH"]) }
   name == "" && (/<string>-name<\/string>/ || /__NAME__/) { next }
-  { print put(put($0, "__HOME__", home), "__NAME__", name) }
+  gh == "" && (/<string>-github-token-cmd<\/string>/ || /__GH_CMD__/) { next }
+  { print put(put(put($0, "__HOME__", home), "__NAME__", name), "__GH_CMD__", gh) }
 ' "$tmpl" >"$tmp"
 
 chmod 644 "$tmp" # mktemp creates 0600; match what launchd plists normally use

@@ -26,19 +26,51 @@ func TestGreetingName(t *testing.T) {
 	}
 }
 
-// runPlist runs scripts/plist.sh with the given HOME and PRQ_NAME (unset when
-// name is nil), writing to out.
-func runPlist(t *testing.T, out, home string, name *string) ([]byte, error) {
+// plistTools is a directory holding links to the tools plist.sh uses and
+// nothing else, so whether gh is on PATH is up to each test.
+func plistTools(t *testing.T) string {
 	t.Helper()
-	if _, err := exec.LookPath("bash"); err != nil {
+	dir := t.TempDir()
+	for _, tool := range []string{"dirname", "iconv", "tr", "wc", "grep", "mktemp", "awk", "chmod", "mv", "rm"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s not available", tool)
+		}
+		if err := os.Symlink(path, filepath.Join(dir, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// fakeGH puts an executable gh in a new directory named dirName and returns
+// the directory.
+func fakeGH(t *testing.T, dirName string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), dirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho fake\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// runPlist runs scripts/plist.sh with the given HOME and PRQ_NAME (unset when
+// name is nil), writing to out. gh is not on PATH; extraEnv can change that.
+func runPlist(t *testing.T, out, home string, name *string, extraEnv ...string) ([]byte, error) {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
 		t.Skip("bash not available")
 	}
-	cmd := exec.Command("bash", "scripts/plist.sh", out)
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+	cmd := exec.Command(bash, "scripts/plist.sh", out)
+	env := []string{"PATH=" + plistTools(t), "HOME=" + home}
 	if name != nil {
 		env = append(env, "PRQ_NAME="+*name)
 	}
-	cmd.Env = env
+	cmd.Env = append(env, extraEnv...)
 	return cmd.CombinedOutput()
 }
 
@@ -163,6 +195,63 @@ func TestPlistScript(t *testing.T) {
 			}
 		})
 	}
+
+	// launchd has no PATH, so the plist records where gh is.
+	t.Run("gh found", func(t *testing.T) {
+		for _, dirName := range []string{"bin", "my tools"} {
+			dir := fakeGH(t, dirName)
+			gh := filepath.Join(dir, "gh")
+			want := gh + " auth token"
+			if strings.Contains(gh, " ") {
+				want = `"` + gh + `" auth token`
+			}
+			out := filepath.Join(t.TempDir(), "com.prq.plist")
+			msg, err := runPlist(t, out, home, nil, "PATH="+plistTools(t)+":"+dir, "PRQ_GITHUB_TOKEN=ghp_secretDoNotWrite")
+			if err != nil {
+				t.Fatalf("plist.sh: %v\n%s", err, msg)
+			}
+			data, _ := os.ReadFile(out)
+			wantArgs := append(append([]string{}, base...), "-github-token-cmd", want)
+			if got := programArguments(t, data); !reflect.DeepEqual(got, wantArgs) {
+				t.Fatalf("ProgramArguments = %q, want %q", got, wantArgs)
+			}
+			if strings.Contains(string(data), "ghp_secretDoNotWrite") || strings.Contains(string(data), "PRQ_GITHUB_TOKEN") {
+				t.Fatalf("the token was written to the plist:\n%s", data)
+			}
+			// prq reads the recorded command back as gh's path plus two words.
+			if words, err := splitCommand(want); err != nil || !reflect.DeepEqual(words, []string{gh, "auth", "token"}) {
+				t.Fatalf("splitCommand(%q) = %q, %v", want, words, err)
+			}
+		}
+	})
+
+	t.Run("gh missing", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "com.prq.plist")
+		msg, err := runPlist(t, out, home, nil)
+		if err != nil {
+			t.Fatalf("plist.sh: %v\n%s", err, msg)
+		}
+		data, _ := os.ReadFile(out)
+		if got := programArguments(t, data); !reflect.DeepEqual(got, base) {
+			t.Fatalf("ProgramArguments = %q, want %q (no -github-token-cmd)", got, base)
+		}
+		if !strings.Contains(string(msg), "gh (GitHub CLI) not found") {
+			t.Fatalf("no note about gh: %q", msg)
+		}
+	})
+
+	t.Run("gh path with a quote is not recorded", func(t *testing.T) {
+		dir := fakeGH(t, `it's`)
+		out := filepath.Join(t.TempDir(), "com.prq.plist")
+		msg, err := runPlist(t, out, home, nil, "PATH="+plistTools(t)+":"+dir)
+		if err != nil {
+			t.Fatalf("plist.sh: %v\n%s", err, msg)
+		}
+		data, _ := os.ReadFile(out)
+		if got := programArguments(t, data); !reflect.DeepEqual(got, base) {
+			t.Fatalf("ProgramArguments = %q, want %q", got, base)
+		}
+	})
 
 	t.Run("bad name keeps old plist", func(t *testing.T) {
 		dir := t.TempDir()

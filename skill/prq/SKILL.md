@@ -9,6 +9,15 @@ prq runs locally at `http://127.0.0.1:7777`. No auth. Full reference: `curl -s l
 
 First check it is up: `curl -s localhost:7777/api/health`. If that fails, tell the user to run `make install` in the prq repo. Do not start a server yourself.
 
+## GitHub sync
+
+prq may sync with GitHub (the user turns it on from the dashboard; it is off by default). When it is on, PRs whose review is requested of the user are added by sync, and leave the queue by themselves when merged or closed on GitHub. Check with `GET /api/sync` (`enabled`, `code`, `message`, `fix`).
+
+- Before adding a GitHub PR yourself, check whether it is already tracked: `GET /api/prs` and match repo and number. If sync is on and the user's review is requested, sync adds it within a couple of minutes; don't add it as well. Adding it anyway is harmless (sync matches it by repo and number), but say so instead of reporting a duplicate.
+- Events and PRs from sync carry `"source": "github"` in the event `data` and a `remote_id` on the PR. When reporting history, say which moves came from GitHub.
+- If the user asks why PRs are missing, or `GET /api/sync` shows a `code` other than `ok` or `disabled`, pass on `message` and `fix` as is: e.g. "Sync can't read your token: run `gh auth refresh`, then press Retry on the sync icon." After they fix it, `POST /api/sync/run` syncs at once. `prq sync check` in a terminal runs the same checks.
+- Never ask the user for a token, put one in a command, or set `PRQ_GITHUB_TOKEN` for them. Never turn sync on or off unless asked (`PUT /api/config` with `{"sync": true}`).
+
 ## Add a PR
 
 Fill in every field you can find from the user's message or the PR page. Only `link` is required.
