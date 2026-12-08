@@ -105,6 +105,7 @@ type snapshot struct {
 	byID          map[string]*prNode // tracked PRs, by node ID
 	byPR          map[int64]*prNode  // tracked PRs with no remote ID, by prq ID
 	rateRemaining *int
+	githubNow     string     // GitHub's clock at the first response, or ""
 	partial       *syncError // errors that came with data
 	missing       []int64    // tracked PRs GitHub could not find, by prq ID
 	capped        bool       // more review requests than maxSearchPages read
@@ -157,6 +158,9 @@ func (e *Engine) fetch(ctx context.Context, token string, tracked []*PR) (*snaps
 		res, err := c.do(ctx, req)
 		if res != nil && res.rateRemaining != nil {
 			snap.rateRemaining = res.rateRemaining
+		}
+		if res != nil && snap.githubNow == "" {
+			snap.githubNow = res.date
 		}
 		if err != nil {
 			return snap, err
@@ -248,8 +252,9 @@ func (e *Engine) fetch(ctx context.Context, token string, tracked []*PR) (*snaps
 // apply writes what the snapshot calls for, one short store call per
 // change. It re-reads the tracked PRs first, so each decision starts from
 // the status the user left the PR in, even if they moved it while the
-// fetch was in flight. It returns PRs added, PRs moved and the number of
-// tracked PRs after the run.
+// fetch was in flight. It returns PRs added, PRs moved (by review events,
+// a merge or close, or a reopen) and the number of tracked PRs after the
+// run.
 func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int) {
 	st := e.cfg.Store
 	prs, err := st.ListTrackedGitHub()
@@ -258,6 +263,12 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 		return 0, 0, 0
 	}
 	tracked = len(prs)
+	// GitHub always sends Date. Without a clock safeMark would back off on
+	// every tick and replay the last second for good, so fall back to ours.
+	now := snap.githubNow
+	if now == "" {
+		now = e.now().Format(store.TimeFormat)
+	}
 	still := make(map[int64]bool, len(prs))
 	for _, p := range prs {
 		still[p.ID] = true
@@ -276,23 +287,29 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 		if n == nil {
 			continue
 		}
-		if closed := e.update(p, n); closed {
+		didMove, closed := e.update(p, n, snap.viewer, now)
+		if didMove {
 			moved++
+		}
+		if closed {
 			tracked--
 		}
 	}
 	for _, n := range snap.requested {
-		if e.add(n, snap.viewer) {
+		switch e.add(n, snap.viewer, now) {
+		case addedPR:
 			added++
+			tracked++
+		case reopenedPR:
+			moved++
 			tracked++
 		}
 	}
 	return added, moved, tracked
 }
 
-// update brings one tracked PR in line with GitHub and reports whether it
-// left the open queue. Phase 1 only acts on merge and close; phase 2 adds
-// review-driven moves here, against the same mark.
+// update brings one tracked PR in line with GitHub. It reports whether
+// sync moved the PR, and whether the PR left the open queue.
 //
 // The mark, saved as synced_at, is a GitHub time: the PR's updatedAt in
 // the last snapshot sync fully handled. Sync acts only on GitHub changes
@@ -302,14 +319,30 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 // user reopens stays open. The mark only advances once the moves have
 // gone through or the state machine refused them (the user got there
 // first); after any other failure the next tick tries again.
-func (e *Engine) update(p *PR, n *prNode) (closed bool) {
+//
+// Review events (review.go) also skip anything at or before the user's
+// last state move, so a review that a tick sees after the user resumed
+// the PR by hand does not move it back. A PR with no mark yet gets one,
+// and no review moves: what happened before sync first saw it is history.
+func (e *Engine) update(p *PR, n *prNode, viewer, now string) (moved, closed bool) {
 	sha, reviewed := n.viewerReview()
-	dirty := p.RemoteID == nil || *p.RemoteID != n.ID
+	dirty := p.RemoteID == nil || *p.RemoteID != n.ID || p.SyncedAt == nil
 	lastSHA := p.LastReviewSHA
 	if sha != "" && (lastSHA == nil || *lastSHA != sha) {
 		lastSHA, dirty = &sha, true
 	}
-	mark := latest(n.UpdatedAt, n.CreatedAt)
+	mark := safeMark(latest(n.UpdatedAt, n.CreatedAt), now)
+
+	status := p.Status
+	for _, ev := range n.reviewEvents(viewer, floor(p)) {
+		dirty = true
+		data := map[string]any{"source": "github", "github_event": ev.kind, "github_at": ev.at}
+		did, after, ok := e.moves(p.ID, status, steps(ev.kind, status), data)
+		if !ok {
+			return moved, false
+		}
+		moved, status = moved || did, after
+	}
 
 	if n.State == "CLOSED" || n.State == "MERGED" {
 		at := n.ClosedAt
@@ -317,11 +350,14 @@ func (e *Engine) update(p *PR, n *prNode) (closed bool) {
 			at = n.MergedAt
 		}
 		if p.SyncedAt == nil || newer(at, *p.SyncedAt) {
+			cur := *p
+			cur.Status = status
 			var handled bool
-			closed, handled = e.close(p, n, at, reviewed)
+			closed, handled = e.close(&cur, n, at, reviewed)
 			if !handled {
-				return false
+				return moved, false
 			}
+			moved = moved || closed
 			dirty = true
 		}
 		mark = latest(mark, at)
@@ -329,13 +365,40 @@ func (e *Engine) update(p *PR, n *prNode) (closed bool) {
 	if p.SyncedAt != nil {
 		mark = latest(mark, *p.SyncedAt) // never move the mark back
 	}
-	if dirty && mark != "" {
-		id := n.ID
-		if err := e.cfg.Store.SetSyncFields(p.ID, &id, lastSHA, mark); err != nil {
-			e.cfg.Logf("github sync: saving sync fields for PR %d: %v", p.ID, err)
-		}
+	if dirty {
+		e.saveMark(p.ID, &n.ID, lastSHA, mark)
 	}
-	return closed
+	return moved, closed
+}
+
+// saveMark stores the sync fields of PR id, unless mark is "".
+func (e *Engine) saveMark(id int64, remoteID, sha *string, mark string) {
+	if mark == "" {
+		return
+	}
+	if err := e.cfg.Store.SetSyncFields(id, remoteID, sha, mark); err != nil {
+		e.cfg.Logf("github sync: saving sync fields for PR %d: %v", id, err)
+	}
+}
+
+// moves makes actions in order on PR id, which has status. A move the
+// state machine refuses means the user got there first: the rest are
+// skipped and ok stays true. Any other failure returns ok false, so the
+// mark stays and the next tick tries again. after is the status at the end.
+func (e *Engine) moves(id int64, status string, actions []string, data map[string]any) (did bool, after string, ok bool) {
+	after = status
+	for _, action := range actions {
+		pr, err := e.cfg.Store.MoveWithData(id, action, "", data)
+		if err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return did, after, true
+			}
+			e.cfg.Logf("github sync: %s PR %d: %v", action, id, err)
+			return did, after, false
+		}
+		did, after = true, pr.Status
+	}
+	return did, after, true
 }
 
 // node finds a tracked PR in the snapshot.
@@ -359,13 +422,24 @@ func (e *Engine) markHandled(p *PR, n *prNode) {
 	if p.SyncedAt != nil {
 		mark = latest(mark, *p.SyncedAt)
 	}
-	if mark == "" {
-		return
+	e.saveMark(p.ID, &n.ID, p.LastReviewSHA, mark)
+}
+
+// safeMark is the mark for a PR whose updatedAt is u, read when GitHub's
+// clock showed now. GitHub times have whole seconds, so while the second
+// of u is not over, more can happen on the PR with the same time; a mark
+// of u would hide it for good. The mark is then one second earlier. The
+// next tick sees what happened in that second again: a single event finds
+// the PR already moved and does nothing.
+func safeMark(u, now string) string {
+	if u == "" || newer(now, u) {
+		return u
 	}
-	id := n.ID
-	if err := e.cfg.Store.SetSyncFields(p.ID, &id, p.LastReviewSHA, mark); err != nil {
-		e.cfg.Logf("github sync: saving sync fields for PR %d: %v", p.ID, err)
+	t, err := time.Parse(time.RFC3339, u)
+	if err != nil {
+		return u
 	}
+	return t.Add(-time.Second).UTC().Format(store.TimeFormat)
 }
 
 // latest returns the later of two times in store.TimeFormat, skipping
@@ -398,7 +472,8 @@ func newer(a, b string) bool {
 // state machine refusing it; a refusal means the user got there first and
 // is skipped quietly.
 func (e *Engine) close(p *PR, n *prNode, at string, reviewed bool) (closed, handled bool) {
-	data := map[string]any{"source": "github", "github_state": strings.ToLower(n.State), "github_at": at}
+	state := strings.ToLower(n.State)
+	data := map[string]any{"source": "github", "github_state": state, "github_event": state, "github_at": at}
 	steps := []string{"drop"}
 	if reviewed {
 		steps = []string{"done"}
@@ -406,40 +481,42 @@ func (e *Engine) close(p *PR, n *prNode, at string, reviewed bool) (closed, hand
 			steps = []string{"pick", "done"}
 		}
 	}
-	for _, action := range steps {
-		if _, err := e.cfg.Store.MoveWithData(p.ID, action, "", data); err != nil {
-			if errors.Is(err, store.ErrConflict) {
-				return false, true
-			}
-			e.cfg.Logf("github sync: %s PR %d: %v", action, p.ID, err)
-			return false, false
-		}
-	}
-	return true, true
+	_, after, ok := e.moves(p.ID, p.Status, steps, data)
+	return after == "done" || after == "dropped", ok
 }
+
+// addResult is what add did with a requested PR.
+type addResult int
+
+const (
+	addNothing addResult = iota
+	addedPR
+	reopenedPR
+)
 
 // add queues a PR whose review is requested, unless prq already has it.
 // Matching is on (host, repo, number), never the link: a hand-added
 // ".../pull/5/files" link is the same PR.
-func (e *Engine) add(n *prNode, viewer string) bool {
+//
+// A new PR gets its mark at once, so its first tick does not take its
+// history for news. If prq has the PR as done or dropped and the viewer's
+// review was requested after the floor (the mark, and the user's last
+// state move), it is reopened: a request the user had already seen when
+// they dropped it never brings it back.
+func (e *Engine) add(n *prNode, viewer, now string) addResult {
 	st := e.cfg.Store
 	if n.State != "OPEN" || n.Number <= 0 || n.Repository.NameWithOwner == "" {
-		return false
+		return addNothing
 	}
 	repo := n.Repository.NameWithOwner
+	mark := safeMark(latest(n.UpdatedAt, n.CreatedAt), now)
 	existing, err := st.FindByRepoNumber("github.com", repo, n.Number)
 	if err == nil {
-		if mark := latest(n.UpdatedAt, n.CreatedAt); existing.RemoteID == nil && mark != "" {
-			id := n.ID
-			if err := st.SetSyncFields(existing.ID, &id, existing.LastReviewSHA, mark); err != nil {
-				e.cfg.Logf("github sync: saving remote ID for PR %d: %v", existing.ID, err)
-			}
-		}
-		return false
+		return e.addExisting(existing, n, viewer, mark)
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		e.cfg.Logf("github sync: looking up %s#%d: %v", repo, n.Number, err)
-		return false
+		return addNothing
 	}
 	link := n.URL
 	if link == "" {
@@ -449,7 +526,7 @@ func (e *Engine) add(n *prNode, viewer string) bool {
 	if n.Author != nil && n.Author.Login != "" {
 		requester = n.Author.Login
 	}
-	_, err = st.CreatePR(NewPR{
+	p, err := st.CreatePR(NewPR{
 		Link:      link,
 		Repo:      repo,
 		Number:    n.Number,
@@ -463,9 +540,53 @@ func (e *Engine) add(n *prNode, viewer string) bool {
 		if !errors.Is(err, store.ErrConflict) {
 			e.cfg.Logf("github sync: adding %s#%d: %v", repo, n.Number, err)
 		}
-		return false
+		return addNothing
 	}
-	return true
+	sha, _ := n.viewerReview()
+	e.saveMark(p.ID, nil, &sha, mark)
+	return addedPR
+}
+
+// addExisting handles a requested PR prq already has: it backfills the
+// remote ID, and reopens a done or dropped PR whose review was requested
+// again.
+func (e *Engine) addExisting(p *PR, n *prNode, viewer, mark string) addResult {
+	f := latest(ptrStr(p.SyncedAt), p.LastManualMove)
+	open := p.Status != "done" && p.Status != "dropped"
+	if open || f == "" {
+		// Backfill the remote ID; for a closed PR never seen by sync nor
+		// moved by hand, set the mark only.
+		if p.RemoteID == nil || f == "" {
+			e.saveMark(p.ID, &n.ID, p.LastReviewSHA, mark)
+		}
+		return addNothing
+	}
+	var at string
+	for _, t := range n.viewerRequests(viewer) {
+		if newer(t, f) {
+			at = latest(at, t)
+		}
+	}
+	if at == "" {
+		return addNothing
+	}
+	data := map[string]any{"source": "github", "github_event": evRerequested, "github_at": at}
+	did, _, ok := e.moves(p.ID, p.Status, []string{"reopen"}, data)
+	if !ok {
+		return addNothing
+	}
+	e.saveMark(p.ID, &n.ID, p.LastReviewSHA, latest(mark, ptrStr(p.SyncedAt)))
+	if did {
+		return reopenedPR
+	}
+	return addNothing
+}
+
+func ptrStr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // storeTime converts a GitHub timestamp to store.TimeFormat, or "" if it

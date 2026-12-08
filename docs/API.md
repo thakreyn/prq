@@ -119,7 +119,16 @@ Every write to a PR records one or more events. They form the audit log used for
 
 `from_status` and `to_status` are set on state moves and `null` otherwise. `note` holds the optional `note` sent with the request.
 
-Events made by [GitHub sync](#github-sync) rather than a person carry `"source": "github"` in `data`, so the audit log and queries can tell synced moves from clicks. An `added` event from sync holds the PR plus `"source": "github"`. A move sync made because a PR was merged or closed holds `{"source": "github", "github_state": "merged", "github_at": "2026-12-07T09:30:00Z"}` (`github_state` is `merged` or `closed`; `github_at` is when it happened on GitHub). When sync picks a queued PR on the way to `done`, the `picked` event carries the same data.
+Events made by [GitHub sync](#github-sync) rather than a person carry `"source": "github"` in `data`, so the audit log and queries can tell synced moves from clicks. An `added` event from sync holds the PR plus `"source": "github"`. Every move sync makes holds `"source": "github"`, a `github_event` that says what happened on GitHub, and `github_at`, when it happened there. For example, `{"source": "github", "github_event": "review_approved", "github_at": "2026-12-07T09:30:00Z"}`. `github_event` is one of:
+
+| `github_event` | Moves |
+|---|---|
+| `review_commented`, `review_changes_requested`, `review_approved` | `picked` (if queued), then `commented` |
+| `rerequested` | `resumed` from `waiting_on_author`, or `reopened` from `done` or `dropped` |
+| `request_removed` | `dropped` from `queued` |
+| `merged`, `closed` | `picked` (if queued and reviewed), then `done`; or `dropped` |
+
+A move made because a PR was merged or closed also holds `github_state` (`merged` or `closed`), as it did before `github_event` existed. When sync picks a queued PR on the way, the `picked` event carries the same data as the move that follows it.
 
 ```sql
 SELECT * FROM events WHERE json_extract(data, '$.source') = 'github';

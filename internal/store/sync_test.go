@@ -312,3 +312,48 @@ func TestMoveWithDataForbiddenWritesNoEvent(t *testing.T) {
 		t.Fatalf("events after a forbidden move = %d, want 1 (added)", len(evs))
 	}
 }
+
+// TestLastManualMoves: only state moves sync did not make count, and only
+// for the PRs asked for.
+func TestLastManualMoves(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	at := func(m int) { t2 := now.Add(time.Duration(m) * time.Minute); st.Now = func() time.Time { return t2 } }
+	a := mustCreate(t, st, NewPR{Link: "https://github.com/acme/api/pull/1"})
+	b := mustCreate(t, st, NewPR{Link: "https://github.com/acme/api/pull/2"})
+	c := mustCreate(t, st, NewPR{Link: "https://github.com/acme/api/pull/3"})
+
+	at(1)
+	if _, err := st.Move(a.ID, "pick", ""); err != nil {
+		t.Fatal(err)
+	}
+	at(2) // a sync move later on: does not count
+	if _, err := st.MoveWithData(a.ID, "comment", "", map[string]any{"source": "github"}); err != nil {
+		t.Fatal(err)
+	}
+	at(3) // an agent's move through the API, with other data: counts
+	if _, err := st.MoveWithData(b.ID, "drop", "", map[string]any{"by": "agent"}); err != nil {
+		t.Fatal(err)
+	}
+	at(4) // an edit, not a move: does not count
+	p := 0
+	if _, err := st.UpdatePR(c.ID, Patch{Priority: &p}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.LastManualMoves(a.ID, b.ID, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]string{a.ID: "2026-10-28T12:01:00Z", b.ID: "2026-10-28T12:03:00Z"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	got, err = st.LastManualMoves(b.ID, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[b.ID] != want[b.ID] {
+		t.Fatalf("for b and c: got %v", got)
+	}
+}

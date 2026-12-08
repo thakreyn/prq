@@ -125,6 +125,9 @@ func (f *fakeStore) MoveWithData(id int64, action, note string, data map[string]
 		return nil, fmt.Errorf("%w: cannot %s a PR that is %s", store.ErrConflict, action, p.Status)
 	}
 	p.Status, p.UpdatedAt = m.to, nowStr()
+	if data["source"] != "github" {
+		p.LastManualMove = p.UpdatedAt
+	}
 	f.moves = append(f.moves, fakeMove{id, action, data})
 	return copyPR(p), nil
 }
@@ -156,7 +159,16 @@ func (f *fakeStore) SetSyncFields(id int64, remoteID, lastReviewSHA *string, syn
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p := f.prs[id-1]
-	p.RemoteID, p.LastReviewSHA, p.SyncedAt = remoteID, lastReviewSHA, &syncedAt
+	// Nil or empty leaves the column as is, as in the real store.
+	if remoteID != nil && *remoteID != "" {
+		p.RemoteID = remoteID
+	}
+	if lastReviewSHA != nil && *lastReviewSHA != "" {
+		p.LastReviewSHA = lastReviewSHA
+	}
+	if syncedAt != "" {
+		p.SyncedAt = &syncedAt
+	}
 	f.syncSets++
 	return nil
 }
@@ -231,6 +243,7 @@ func (g *fakeGitHub) pr(id, repo string, number int64, state string) map[string]
 		"author":             map[string]any{"login": "alice"},
 		"repository":         map[string]any{"nameWithOwner": repo},
 		"reviews":            map[string]any{"nodes": []any{}},
+		"recent":             map[string]any{"nodes": []any{}},
 		"viewerLatestReview": nil,
 		"timelineItems":      map[string]any{"nodes": []any{}},
 	}
@@ -241,17 +254,71 @@ func (g *fakeGitHub) pr(id, repo string, number int64, state string) map[string]
 	return n
 }
 
-// reviewedBy adds a submitted review to reviews (which GitHub filters to
-// submitted states) and sets viewerLatestReview for the viewer's.
-func reviewedBy(n map[string]any, viewer bool, state, sha string) {
-	r := map[string]any{"viewerDidAuthor": viewer, "state": state, "submittedAt": ago(time.Hour), "commit": map[string]any{"oid": sha}}
+// reviewedBy adds a submitted review an hour ago to reviews (which GitHub
+// filters to submitted states) and sets viewerLatestReview for the
+// viewer's. The review has a summary, so it is never a thread reply.
+func reviewedBy(n map[string]any, viewer bool, state, sha string) map[string]any {
+	return reviewAt(n, viewer, state, sha, ago(time.Hour), "Some notes")
+}
+
+var reviewSeq int
+
+// reviewAt is reviewedBy with a time and a summary.
+func reviewAt(n map[string]any, viewer bool, state, sha, at, body string) map[string]any {
+	reviewSeq++
+	r := map[string]any{"id": fmt.Sprintf("R_%d", reviewSeq), "viewerDidAuthor": viewer, "state": state, "body": body,
+		"submittedAt": at, "commit": map[string]any{"oid": sha}}
 	if state != "PENDING" {
 		nodes := n["reviews"].(map[string]any)["nodes"].([]any)
 		n["reviews"] = map[string]any{"nodes": append(nodes, r)}
 	}
+	if state == "COMMENTED" {
+		// The same map: a test sets "comments" on r to shape the reply check.
+		nodes := n["recent"].(map[string]any)["nodes"].([]any)
+		n["recent"] = map[string]any{"nodes": append(nodes, r)}
+	}
 	if viewer {
 		n["viewerLatestReview"] = r
 	}
+	bump(n, at)
+	return r
+}
+
+// bump moves updatedAt forward to at, as any activity does on GitHub.
+func bump(n map[string]any, at string) {
+	if u, _ := n["updatedAt"].(string); newer(at, u) {
+		n["updatedAt"] = at
+	}
+}
+
+// comments sets the first comments of review r: true for a reply in an
+// existing thread, false for a new comment. total is the comment count.
+func comments(r map[string]any, total int, replies ...bool) {
+	nodes := []any{}
+	for _, reply := range replies {
+		var to any
+		if reply {
+			to = map[string]any{"id": "C_1"}
+		}
+		nodes = append(nodes, map[string]any{"replyTo": to})
+	}
+	r["comments"] = map[string]any{"totalCount": total, "nodes": nodes}
+}
+
+// timeline adds a review request ("req") or removal ("rm") for a user
+// login or, with team set, a team slug.
+func timeline(n map[string]any, kind, who string, team bool, at string) {
+	typ := requestedEvent
+	if kind == "rm" {
+		typ = removedEvent
+	}
+	rv := map[string]any{"login": who}
+	if team {
+		rv = map[string]any{"slug": who}
+	}
+	nodes := n["timelineItems"].(map[string]any)["nodes"].([]any)
+	n["timelineItems"] = map[string]any{"nodes": append(nodes, map[string]any{"__typename": typ, "createdAt": at, "requestedReviewer": rv})}
+	bump(n, at)
 }
 
 // closeAt marks a fake PR closed or merged at a time, as GitHub would:

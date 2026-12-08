@@ -11,7 +11,7 @@ First check it is up: `curl -s localhost:7777/api/health`. If that fails, tell t
 
 ## GitHub sync
 
-prq may sync with GitHub (the user turns it on from the dashboard; it is off by default). When it is on, PRs whose review is requested of the user are added by sync, and leave the queue by themselves when merged or closed on GitHub. Check with `GET /api/sync` (`enabled`, `code`, `message`, `fix`).
+prq may sync with GitHub (the user turns it on from the dashboard; it is off by default). When it is on, PRs whose review is requested of the user are added by sync, move to `waiting_on_author` when the user reviews on GitHub, back to `reviewing` when the review is requested again, and leave the queue by themselves when merged or closed on GitHub. Sync's moves carry `"source": "github"` and a `github_event` in their event data. Check with `GET /api/sync` (`enabled`, `code`, `message`, `fix`).
 
 - Before adding a GitHub PR yourself, check whether it is already tracked: `GET /api/prs` and match repo and number. If sync is on and the user's review is requested, sync adds it within a couple of minutes; don't add it as well. Adding it anyway is harmless (sync matches it by repo and number), but say so instead of reporting a duplicate.
 - Events and PRs from sync carry `"source": "github"` in the event `data` and a `remote_id` on the PR. When reporting history, say which moves came from GitHub.

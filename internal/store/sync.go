@@ -60,6 +60,41 @@ func (s *Store) ListTrackedGitHub() ([]*PR, error) {
 	return out, nil
 }
 
+// manualMoveTypes are the events of state moves (see moves in states.go).
+const manualMoveTypes = `'picked','commented','resumed','done','dropped','reopened'`
+
+// LastManualMoves returns, by PR ID, the time of the latest state move that
+// sync did not make: a click, or an agent through the API. Sync ignores
+// GitHub events at or before it, so a stale event never undoes a move the
+// user made between two ticks. Other edits (priority, tags) do not count.
+func (s *Store) LastManualMoves(ids ...int64) (map[int64]string, error) {
+	out := map[int64]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.Query(`SELECT pr_id, max(created_at) FROM events
+		WHERE type IN (`+manualMoveTypes+`)
+		AND coalesce(json_extract(data, '$.source'), '') <> 'github'
+		AND pr_id IN (?`+strings.Repeat(",?", len(ids)-1)+`) GROUP BY pr_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var at string
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, err
+		}
+		out[id] = at
+	}
+	return out, rows.Err()
+}
+
 // SetSyncFields sets remote_id, last_review_sha and synced_at. A nil or empty
 // value leaves that column as is: an empty remote_id, stored as an empty
 // string, would clash with the next one on the unique index. It writes no

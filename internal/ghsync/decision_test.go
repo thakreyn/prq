@@ -7,8 +7,10 @@ import (
 	"time"
 )
 
-// TestDecisionTable is the full phase 1 table: what sync does to a PR in
-// the queue for each GitHub state, starting from each prq status.
+// TestDecisionTable is the phase 1 table: what sync does to a PR in the
+// queue for each GitHub state, starting from each prq status. The review
+// is newer than the mark, so phase 2 moves the PR to waiting_on_author on
+// the way.
 func TestDecisionTable(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -19,11 +21,11 @@ func TestDecisionTable(t *testing.T) {
 		final    string
 	}{
 		{"open, queued", "queued", "OPEN", false, nil, "queued"},
-		{"merged after review, queued", "queued", "MERGED", true, []string{"pick", "done"}, "done"},
-		{"merged after review, reviewing", "reviewing", "MERGED", true, []string{"done"}, "done"},
+		{"merged after review, queued", "queued", "MERGED", true, []string{"pick", "comment", "done"}, "done"},
+		{"merged after review, reviewing", "reviewing", "MERGED", true, []string{"comment", "done"}, "done"},
 		{"merged without review, queued", "queued", "MERGED", false, []string{"drop"}, "dropped"},
-		{"closed after review, reviewing", "reviewing", "CLOSED", true, []string{"done"}, "done"},
-		{"closed while queued with a review", "queued", "CLOSED", true, []string{"pick", "done"}, "done"},
+		{"closed after review, reviewing", "reviewing", "CLOSED", true, []string{"comment", "done"}, "done"},
+		{"closed while queued with a review", "queued", "CLOSED", true, []string{"pick", "comment", "done"}, "done"},
 		{"closed without review, queued", "queued", "CLOSED", false, []string{"drop"}, "dropped"},
 		// The user already finished or dropped it: not tracked, left alone.
 		{"user dropped it", "dropped", "CLOSED", false, nil, "dropped"},
@@ -49,7 +51,13 @@ func TestDecisionTable(t *testing.T) {
 				t.Fatalf("status = %s, want %s", got, c.final)
 			}
 			for _, m := range st.moves {
-				if m.Data["source"] != "github" || m.Data["github_state"] != strings.ToLower(c.ghState) {
+				want := strings.ToLower(c.ghState)
+				if m.Data["github_event"] == evCommented {
+					want = "" // a review move, not the close
+				} else if m.Data["github_event"] != want {
+					t.Fatalf("move %s data = %v", m.Action, m.Data)
+				}
+				if m.Data["source"] != "github" || (want != "" && m.Data["github_state"] != want) {
 					t.Fatalf("move %s data = %v", m.Action, m.Data)
 				}
 			}
@@ -64,7 +72,7 @@ func TestScenarioRequestToDone(t *testing.T) {
 	ctx := context.Background()
 	n := gh.pr("PR_S", "acme/api", 42, "OPEN")
 	requested := ago(2 * time.Hour)
-	n["timelineItems"] = map[string]any{"nodes": []any{map[string]any{"createdAt": requested, "requestedReviewer": map[string]any{"login": "me"}}}}
+	timeline(n, "req", "me", false, requested)
 
 	// Tick 1: review requested, so it is added.
 	gh.requested = []map[string]any{n}
@@ -82,28 +90,31 @@ func TestScenarioRequestToDone(t *testing.T) {
 		t.Fatalf("tick 2: %+v, %d writes", s, st.syncSets-sets)
 	}
 
-	// Tick 3: the user reviews on GitHub; the request goes away. Phase 1
-	// makes no move but keeps the review's commit for phase 2.
+	// Tick 3: the user requests changes on GitHub; the request goes away.
+	// Still queued in prq, so pick, then comment.
 	gh.requested = nil
 	reviewedBy(n, true, "CHANGES_REQUESTED", "abc123")
-	n["updatedAt"] = ago(time.Hour)
 	e.RunNow(ctx)
-	if p := st.get(1); len(st.moves) != 0 || p.LastReviewSHA == nil || *p.LastReviewSHA != "abc123" {
+	if p := st.get(1); strings.Join(st.actions(1), ",") != "pick,comment" || p.Status != "waiting_on_author" ||
+		p.LastReviewSHA == nil || *p.LastReviewSHA != "abc123" {
 		t.Fatalf("tick 3: moves %v, PR %+v", st.moves, p)
 	}
+	for _, m := range st.moves {
+		if m.Data["source"] != "github" || m.Data["github_event"] != evChangesRequested || m.Data["github_at"] == nil {
+			t.Fatalf("tick 3 event data = %v", m.Data)
+		}
+	}
 
-	// Tick 4: merged. Still queued in prq, so pick, then done.
+	// Tick 4: merged. done.
 	closeAt(n, "MERGED", ago(time.Minute))
 	if s := e.RunNow(ctx); s.Tracked != 0 {
 		t.Fatalf("tick 4: %+v", s)
 	}
-	if got := st.actions(1); strings.Join(got, ",") != "pick,done" {
+	if got := st.actions(1); strings.Join(got, ",") != "pick,comment,done" {
 		t.Fatalf("moves = %v", got)
 	}
-	for _, m := range st.moves {
-		if m.Data["source"] != "github" || m.Data["github_state"] != "merged" || m.Data["github_at"] == nil {
-			t.Fatalf("event data = %v", m.Data)
-		}
+	if m := st.moves[2]; m.Data["source"] != "github" || m.Data["github_state"] != "merged" || m.Data["github_at"] == nil {
+		t.Fatalf("event data = %v", m.Data)
 	}
 
 }

@@ -23,20 +23,27 @@ const (
 	maxBody        = 10 << 20
 )
 
-// prFragment is everything phase 1 reads about a PR. Phase 2 adds fields
-// here (head commit, pending reviews, review requests) for review-driven
-// moves; the request count stays the same.
+// prFragment is everything sync reads about a PR. recent lets threadReply
+// tell a reply in a thread from a review, for about 20 rate-limit points
+// per 100 PRs (under all 100 reviews it would cost about 100).
 const prFragment = `
 fragment pr on PullRequest {
   id number url title state createdAt updatedAt closedAt mergedAt
   author { login }
   repository { nameWithOwner }
   reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
-    nodes { viewerDidAuthor state submittedAt commit { oid } }
+    nodes { id viewerDidAuthor state body submittedAt commit { oid } }
+  }
+  recent: reviews(last: 20, states: [COMMENTED]) {
+    nodes { id comments(first: 5) { totalCount nodes { replyTo { id } } } }
   }
   viewerLatestReview { state submittedAt commit { oid } }
-  timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {
-    nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } }
+  timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT], last: 30) {
+    nodes {
+      __typename
+      ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } }
+      ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ... on User { login } } }
+    }
   }
 }`
 
@@ -59,24 +66,57 @@ type prNode struct {
 	Reviews struct {
 		Nodes []review `json:"nodes"`
 	} `json:"reviews"`
+	Recent struct {
+		Nodes []recentReview `json:"nodes"`
+	} `json:"recent"`
 	ViewerLatestReview *review `json:"viewerLatestReview"`
 	TimelineItems      struct {
-		Nodes []struct {
-			CreatedAt         string `json:"createdAt"`
-			RequestedReviewer *struct {
-				Login string `json:"login"`
-			} `json:"requestedReviewer"`
-		} `json:"nodes"`
+		Nodes []timelineItem `json:"nodes"`
 	} `json:"timelineItems"`
 }
 
+// timelineItem is a ReviewRequestedEvent or a ReviewRequestRemovedEvent.
+type timelineItem struct {
+	Typename          string `json:"__typename"`
+	CreatedAt         string `json:"createdAt"`
+	RequestedReviewer *struct {
+		Login string `json:"login"` // "" for a team
+	} `json:"requestedReviewer"`
+}
+
+const (
+	requestedEvent = "ReviewRequestedEvent"
+	removedEvent   = "ReviewRequestRemovedEvent"
+)
+
+// names reports whether the item names the viewer.
+func (it timelineItem) names(viewer string) bool {
+	return it.RequestedReviewer != nil && it.RequestedReviewer.Login != "" && strings.EqualFold(it.RequestedReviewer.Login, viewer)
+}
+
 type review struct {
+	ID              string `json:"id"`
 	ViewerDidAuthor bool   `json:"viewerDidAuthor"`
 	State           string `json:"state"`
+	Body            string `json:"body"`
 	SubmittedAt     string `json:"submittedAt"`
 	Commit          *struct {
 		OID string `json:"oid"`
 	} `json:"commit"`
+}
+
+// recentReview is one of the last 20 COMMENTED reviews, with its first
+// comments.
+type recentReview struct {
+	ID       string `json:"id"`
+	Comments struct {
+		TotalCount int `json:"totalCount"`
+		Nodes      []struct {
+			ReplyTo *struct {
+				ID string `json:"id"`
+			} `json:"replyTo"`
+		} `json:"nodes"`
+	} `json:"comments"`
 }
 
 func (r *review) sha() string {
@@ -106,16 +146,17 @@ func (n *prNode) viewerReview() (sha string, ok bool) {
 
 // requestedAt is when the viewer's review was last requested: the latest
 // request naming them, else the latest request at all (a team they are
-// on), else "" for unknown.
+// on), else "" for unknown. Only add uses it, for created_at, where a
+// rough time is better than none.
 func (n *prNode) requestedAt(viewer string) string {
 	var fallback string
 	items := n.TimelineItems.Nodes
 	for i := len(items) - 1; i >= 0; i-- {
 		it := items[i]
-		if it.CreatedAt == "" {
+		if it.Typename != requestedEvent || it.CreatedAt == "" {
 			continue
 		}
-		if it.RequestedReviewer != nil && strings.EqualFold(it.RequestedReviewer.Login, viewer) {
+		if it.names(viewer) {
 			return it.CreatedAt
 		}
 		if fallback == "" {
@@ -123,6 +164,20 @@ func (n *prNode) requestedAt(viewer string) string {
 		}
 	}
 	return fallback
+}
+
+// viewerRequests returns the times a request named the viewer, for review
+// moves. A request to a team never counts: sync cannot tell which teams
+// the viewer is on, and code owner rules add teams on their own, so a
+// team request would resume or reopen PRs the viewer has finished with.
+func (n *prNode) viewerRequests(viewer string) []string {
+	var out []string
+	for _, it := range n.TimelineItems.Nodes {
+		if it.Typename == requestedEvent && it.CreatedAt != "" && it.names(viewer) {
+			out = append(out, it.CreatedAt)
+		}
+	}
+	return out
 }
 
 // lookup is a tracked PR with no remote ID yet, found by owner/name/number.
@@ -199,6 +254,7 @@ type result struct {
 	partial       *syncError // GraphQL errors that came with data
 	missing       []gqlError // per-PR NOT_FOUND errors, see perPR
 	rateRemaining *int
+	date          string // GitHub's clock (the Date header), RFC 3339, or ""
 }
 
 func (c *client) do(ctx context.Context, r request) (*result, error) {
@@ -214,6 +270,7 @@ func (c *client) do(ctx context.Context, r request) (*result, error) {
 	req.Header.Set("Authorization", "bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "prq")
+	start := time.Now()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -226,6 +283,11 @@ func (c *client) do(ctx context.Context, r request) (*result, error) {
 	res := &result{}
 	if v, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil {
 		res.rateRemaining = &v
+	}
+	// GitHub stamps Date when it answers, after it read the PRs; take off
+	// the time the request took, so date is no later than the read.
+	if t, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		res.date = t.Add(-time.Since(start)).UTC().Format(time.RFC3339)
 	}
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))

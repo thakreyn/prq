@@ -55,7 +55,16 @@ func (s Adapter) MoveWithData(id int64, action, note string, data map[string]any
 
 func (s Adapter) FindByRepoNumber(host, repo string, number int64) (*ghsync.PR, error) {
 	p, err := s.st.FindByRepoNumber(host, repo, number)
-	return toSyncPR(p), err
+	if err != nil {
+		return nil, err
+	}
+	out := toSyncPR(p)
+	manual, err := s.st.LastManualMoves(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	out.LastManualMove = manual[p.ID]
+	return out, nil
 }
 
 func (s Adapter) ListTrackedGitHub() ([]*ghsync.PR, error) {
@@ -63,9 +72,18 @@ func (s Adapter) ListTrackedGitHub() ([]*ghsync.PR, error) {
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]int64, len(prs))
+	for i, p := range prs {
+		ids[i] = p.ID
+	}
+	manual, err := s.st.LastManualMoves(ids...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*ghsync.PR, len(prs))
 	for i, p := range prs {
 		out[i] = toSyncPR(p)
+		out[i].LastManualMove = manual[p.ID]
 	}
 	return out, nil
 }

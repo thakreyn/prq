@@ -35,10 +35,20 @@ const timeFormat = "2006-01-02T15:04:05Z"
 
 // Review is one submitted review.
 type Review struct {
+	ID          string
 	ByViewer    bool
 	State       string // APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED
+	Body        string // the summary; "" for a reply or a single comment
+	Reply       bool   // only a reply in an existing review thread
+	Line        bool   // a single new line comment with no summary
 	SubmittedAt string
 	SHA         string
+}
+
+// Request is a review request for the viewer, or its removal.
+type Request struct {
+	Removed bool
+	At      string
 }
 
 // PR is a pull request as the fake knows it.
@@ -48,8 +58,8 @@ type PR struct {
 	State                   string // OPEN, CLOSED or MERGED
 	CreatedAt, UpdatedAt    string
 	ClosedAt, MergedAt      string
-	Requested               bool   // the viewer's review is requested
-	RequestedAt             string // when it was last requested
+	Requested               bool // the viewer's review is requested
+	Requests                []Request
 	Reviews                 []Review
 }
 
@@ -101,12 +111,13 @@ func (s *Server) RequestReview(repo string, number int64, title, author string) 
 		s.order = append(s.order, id)
 	}
 	at := s.tick()
-	p.Requested, p.RequestedAt, p.UpdatedAt = true, at, at
+	p.Requested, p.UpdatedAt = true, at
+	p.Requests = append(p.Requests, Request{At: at})
 	return id
 }
 
-// Review records a review on the PR, by the viewer when byViewer is true.
-func (s *Server) Review(id string, byViewer bool, state, sha string) error {
+// RemoveRequest removes the viewer's review request, as the author can.
+func (s *Server) RemoveRequest(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.prs[id]
@@ -114,9 +125,41 @@ func (s *Server) Review(id string, byViewer bool, state, sha string) error {
 		return fmt.Errorf("no PR %s", id)
 	}
 	at := s.tick()
-	p.Reviews = append(p.Reviews, Review{ByViewer: byViewer, State: state, SubmittedAt: at, SHA: sha})
+	p.Requested, p.UpdatedAt = false, at
+	p.Requests = append(p.Requests, Request{Removed: true, At: at})
+	return nil
+}
+
+// Reply records a reply by the viewer in a review thread, which GitHub
+// stores as a COMMENTED review with no summary.
+func (s *Server) Reply(id string) error {
+	return s.addReview(id, Review{ByViewer: true, State: "COMMENTED", Reply: true, SHA: "abc123"})
+}
+
+// LineComment records "Add single comment" by the viewer: a COMMENTED
+// review with no summary and one new line comment.
+func (s *Server) LineComment(id string) error {
+	return s.addReview(id, Review{ByViewer: true, State: "COMMENTED", Line: true, SHA: "abc123"})
+}
+
+// Review records a review with a summary on the PR, by the viewer when
+// byViewer is true.
+func (s *Server) Review(id string, byViewer bool, state, sha string) error {
+	return s.addReview(id, Review{ByViewer: byViewer, State: state, Body: "Review notes", SHA: sha})
+}
+
+func (s *Server) addReview(id string, r Review) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.prs[id]
+	if !ok {
+		return fmt.Errorf("no PR %s", id)
+	}
+	at := s.tick()
+	r.ID, r.SubmittedAt = fmt.Sprintf("PRR_%s_%d", id, len(p.Reviews)+1), at
+	p.Reviews = append(p.Reviews, r)
 	p.UpdatedAt = at
-	if byViewer {
+	if r.ByViewer {
 		p.Requested = false // GitHub clears the request once you review
 	}
 	return nil
@@ -168,6 +211,7 @@ func (s *Server) Get(id string) (PR, bool) {
 	}
 	c := *p
 	c.Reviews = append([]Review(nil), p.Reviews...)
+	c.Requests = append([]Request(nil), p.Requests...)
 	return c, true
 }
 
@@ -279,18 +323,33 @@ func (s *Server) node(p *PR) map[string]any {
 		}
 		return v
 	}
-	reviews := []any{}
+	reviews, recent := []any{}, []any{}
 	var latest any
 	for _, r := range p.Reviews {
-		rv := map[string]any{"viewerDidAuthor": r.ByViewer, "state": r.State, "submittedAt": r.SubmittedAt, "commit": map[string]any{"oid": r.SHA}}
+		rv := map[string]any{"id": r.ID, "viewerDidAuthor": r.ByViewer, "state": r.State, "body": r.Body,
+			"submittedAt": r.SubmittedAt, "commit": map[string]any{"oid": r.SHA}}
 		reviews = append(reviews, rv)
+		if r.State == "COMMENTED" {
+			cs := []any{}
+			switch {
+			case r.Reply:
+				cs = append(cs, map[string]any{"replyTo": map[string]any{"id": "PRRC_parent"}})
+			case r.Line:
+				cs = append(cs, map[string]any{"replyTo": nil})
+			}
+			recent = append(recent, map[string]any{"id": r.ID, "comments": map[string]any{"totalCount": len(cs), "nodes": cs}})
+		}
 		if r.ByViewer {
 			latest = rv
 		}
 	}
 	timeline := []any{}
-	if p.RequestedAt != "" {
-		timeline = append(timeline, map[string]any{"createdAt": p.RequestedAt, "requestedReviewer": map[string]any{"login": s.viewer}})
+	for _, rq := range p.Requests {
+		typ := "ReviewRequestedEvent"
+		if rq.Removed {
+			typ = "ReviewRequestRemovedEvent"
+		}
+		timeline = append(timeline, map[string]any{"__typename": typ, "createdAt": rq.At, "requestedReviewer": map[string]any{"login": s.viewer}})
 	}
 	return map[string]any{
 		"id": p.ID, "number": p.Number, "url": fmt.Sprintf("https://github.com/%s/pull/%d", p.Repo, p.Number),
@@ -299,6 +358,7 @@ func (s *Server) node(p *PR) map[string]any {
 		"author":             map[string]any{"login": p.Author},
 		"repository":         map[string]any{"nameWithOwner": p.Repo},
 		"reviews":            map[string]any{"nodes": reviews},
+		"recent":             map[string]any{"nodes": recent},
 		"viewerLatestReview": latest,
 		"timelineItems":      map[string]any{"nodes": timeline},
 	}
@@ -309,6 +369,9 @@ func (s *Server) node(p *PR) map[string]any {
 //
 //	POST /_fake/request {"repo","number","title","author"} -> {"id"}
 //	POST /_fake/review  {"id","by_viewer","state","sha"}
+//	POST /_fake/unrequest {"id"}   (the author removes the viewer's request)
+//	POST /_fake/reply   {"id"}      (the viewer replies in a review thread)
+//	POST /_fake/line    {"id"}      (the viewer adds a single line comment)
 //	POST /_fake/close   {"id","merged"}
 //	POST /_fake/fail    {"mode"}  ("" to succeed again)
 //	GET  /_fake/requests          -> {"count"}
@@ -348,6 +411,12 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		out["id"] = s.RequestReview(in.Repo, in.Number, in.Title, orDefault(in.Author, "alice"))
 	case "/_fake/review":
 		err = s.Review(in.ID, in.ByViewer == nil || *in.ByViewer, orDefault(in.State, "APPROVED"), orDefault(in.SHA, "abc123"))
+	case "/_fake/unrequest":
+		err = s.RemoveRequest(in.ID)
+	case "/_fake/reply":
+		err = s.Reply(in.ID)
+	case "/_fake/line":
+		err = s.LineComment(in.ID)
 	case "/_fake/close":
 		err = s.Close(in.ID, in.Merged)
 	case "/_fake/fail":
