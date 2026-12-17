@@ -126,6 +126,43 @@ test("keyboard: focus opens it, Space toggles without closing it or losing focus
   await page.context().close();
 });
 
+// The sandbox never checks for updates, so the summary is rewritten in the
+// browser to say a release is out (or to try a link that is not prq's).
+async function openWithUpdate(update) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.route("**/api/summary*", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.update = update;
+    await route.fulfill({ response: res, json: body });
+  });
+  const page = await context.newPage();
+  await page.goto(base + "/");
+  await page.waitForSelector("#sync:not([hidden])");
+  return page;
+}
+
+test("update icon: hidden with no release, links to the release notes with one", async () => {
+  let page = await openPage();
+  eq(await page.$eval("#update-link", (a) => a.hidden), true, "hidden in the sandbox");
+  await page.context().close();
+
+  const url = "https://github.com/thakreyn/prq/releases/tag/v9.0.0";
+  page = await openWithUpdate({ enabled: true, current: "v0.3.0", latest: "v9.0.0", url, available: true });
+  await waitUntil("the update icon", () => page.$eval("#update-link", (a) => !a.hidden));
+  eq(await page.getAttribute("#update-link", "href"), url, "href");
+  eq(await page.getAttribute("#update-link", "target"), "_blank", "target");
+  eq(await page.getAttribute("#update-link", "aria-label"), "prq v9.0.0 is available (you have v0.3.0). Open the release notes", "label");
+  // Tab still goes from the analytics link to the sync icon.
+  await keyboardOpen(page);
+  await page.context().close();
+
+  page = await openWithUpdate({ enabled: true, current: "v0.3.0", latest: "v9.0.0", url: "https://evil.example/x", available: true });
+  await sleep(300);
+  eq(await page.$eval("#update-link", (a) => a.hidden), true, "hidden for a link that is not prq's");
+  await page.context().close();
+});
+
 // ---------- run ----------
 
 (async () => {

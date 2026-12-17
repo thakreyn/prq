@@ -2,7 +2,7 @@
 
 A local queue for the pull requests you have been asked to review.
 
-prq is one Go binary. It serves a dashboard and a JSON API on `127.0.0.1:7777` and stores everything in a single SQLite file. Coding agents add PRs through the API; you move them along from the dashboard. There is no account and no server but your own. Out of the box prq makes no network calls at all. If you turn on [GitHub sync](#github-sync), which is off until you do, prq also reads your review requests from GitHub with your own token, adds them to the queue, and finishes PRs that are merged or closed. It only reads from GitHub; it never writes there.
+prq is one Go binary. It serves a dashboard and a JSON API on `127.0.0.1:7777` and stores everything in a single SQLite file. Coding agents add PRs through the API; you move them along from the dashboard. There is no account and no server but your own. prq never sends your data anywhere, and never changes anything outside its own database. Once a day it asks GitHub whether a newer prq has been released; see [Update check](#update-check). If you turn on [GitHub sync](#github-sync), which is off until you do, prq also reads your review requests from GitHub with your own token, adds them to the queue, and finishes PRs that are merged or closed. It only reads from GitHub; it never writes there.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
@@ -21,6 +21,7 @@ Review requests come from Slack, email, standups and @-mentions across several h
 - **GitHub sync, if you want it.** Off by default. Turn it on from the dashboard and PRs whose review is requested of you appear by themselves, and leave the queue when they are merged or closed. A small icon shows whether sync is working and how to fix it when it is not. See [GitHub sync](#github-sync).
 - **Built for agents.** Agents add and edit PRs through a small JSON API. The server serves its own reference at `/api/docs`, and the repo ships a Claude Code skill.
 - **Analytics.** Press `A` for a page of how reviews went over the last 7, 30 or 90 days: how many you reviewed, how long PRs waited, review rounds, and who asks most. The same numbers are at `GET /api/analytics`.
+- **Knows when to update.** Once a day prq asks GitHub for its latest release, and an icon in the header links to the release notes when there is a newer one. One switch turns it off. See [Update check](#update-check).
 - **Audit log and SQL.** Every write goes into an event log. Agents can run read-only SQL against the database to answer questions such as "what did I review last week?"
 - **One file, no cgo.** A pure-Go SQLite driver means `go build` gives you a static binary.
 
@@ -85,8 +86,9 @@ make build
 | `-sync` | Off, or `$PRQ_SYNC` (`on`/`off`). Whether [GitHub sync](#github-sync) is on until you choose in the dashboard; the dashboard's choice wins. |
 | `-github-token-cmd` | `gh auth token`. The command that prints a GitHub token. `make install` records the full path of `gh` here. |
 | `-sync-interval` | `2m`. Time between syncs; at least `30s`. |
+| `-update-check` | On, or `$PRQ_UPDATE_CHECK` (`on`/`off`). `false` means prq never checks for a new release, whatever is saved; see [Update check](#update-check). |
 
-Environment variables: `PRQ_NAME` (greeting), `PRQ_SYNC` (sync default), `PRQ_GITHUB_TOKEN` (a token to use instead of the command, for running in the foreground; never put it in the plist). `PRQ_GITHUB_URL` points sync at another server and exists only for prq's own tests.
+Environment variables: `PRQ_NAME` (greeting), `PRQ_SYNC` (sync default), `PRQ_UPDATE_CHECK` (`off` never checks for updates), `PRQ_GITHUB_TOKEN` (a token to use instead of the command, for running in the foreground; never put it in the plist). `PRQ_GITHUB_URL` and `PRQ_UPDATE_URL` point sync and the update check at another server and exist only for prq's own tests.
 
 Subcommand: `prq sync check` checks the GitHub token and prints the fix; see [Checking from the terminal](#checking-from-the-terminal).
 
@@ -98,10 +100,30 @@ To see which version you are running:
 
 ```bash
 prq -version                          # prq v0.1.0
-curl -s localhost:7777/api/health     # {"ok":true,"version":"v0.1.0"}
+curl -s localhost:7777/api/health     # {"ok":true,"version":"v0.1.0","update":{...}}
 ```
 
 Go writes the version into the binary when it builds from git. A build at a tag reports the tag. A build between tags reports a pseudo-version such as `v0.1.1-0.20261207120000-abc123def456`, with `+dirty` if there were uncommitted changes. `go run` and builds without git report `dev`.
+
+### Update check
+
+About a minute after it starts, and then once a day, prq asks GitHub for its latest release (`GET https://api.github.com/repos/thakreyn/prq/releases/latest`). When that release is newer than the one running, an arrow icon appears in the dashboard header, before the analytics icon; it links to the release notes. The server log says so too, once per new release.
+
+The request has no token, no cookies and nothing from your queue. All it tells GitHub is what any web request does, your IP address, plus prq's version in the `User-Agent` header. The answer is saved in the database, so restarting prq does not ask again; a repeat check sends the saved `ETag`, so an unchanged answer costs GitHub nothing. If GitHub can't be reached, prq logs it and tries again six hours later. Builds that report `dev` never check.
+
+`GET /api/health` and `GET /api/summary` report what is known in an `update` block: `{"enabled": true, "current": "v0.3.0", "latest": "v0.4.0", "url": "https://github.com/thakreyn/prq/releases/tag/v0.4.0", "available": true, "checked_at": "..."}`.
+
+To turn it off and keep it off across restarts and reinstalls:
+
+```bash
+curl -s -X PUT localhost:7777/api/config -d '{"update_check": false}'
+```
+
+`{"update_check": true}` turns it back on. To make sure prq never checks, not even once before you can switch it off, start it with `-update-check=false` or `PRQ_UPDATE_CHECK=off`; then saving `true` is refused. For the launchd service, which does not see your shell's variables, install with the variable set, and it is recorded in the plist:
+
+```bash
+PRQ_UPDATE_CHECK=off make install
+``` prq only tells you about a release; it never downloads or installs one. To update, follow the release notes.
 
 ### Installing a specific version
 
@@ -298,7 +320,12 @@ Switch it **Off** in the popover. Requests to GitHub stop at once, including one
 
 prq has no authentication. It listens on `127.0.0.1` only, so other machines cannot reach it. Do not bind it to a public address.
 
-With GitHub sync off (the default), prq makes no outgoing network requests. With it on, the only outgoing requests are the read-only GraphQL queries to `api.github.com` described in [What it does](#what-it-does), sent with your token; prq sends GitHub nothing but those queries, and never writes to GitHub. The token lives in memory only; see [The token](#the-token).
+prq never sends your queue, comments, names or any other data anywhere. Its only outgoing requests are these:
+
+- The [update check](#update-check): once a day, one request without a token to GitHub's latest-release endpoint for prq. Turn it off with `{"update_check": false}`, or never make it with `-update-check=false`.
+- [GitHub sync](#github-sync), if you turn it on.
+
+With GitHub sync off (the default) and the update check off, prq makes no outgoing network requests. With sync on, its only requests are the read-only GraphQL queries to `api.github.com` described in [What it does](#what-it-does), sent with your token; prq sends GitHub nothing but those queries, and never writes to GitHub. The token lives in memory only; see [The token](#the-token).
 
 ## Development
 

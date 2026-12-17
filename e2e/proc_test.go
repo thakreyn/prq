@@ -83,9 +83,10 @@ type proc struct {
 }
 
 // cleanEnv is a minimal environment: a throwaway HOME, no token, a plain
-// PATH, so a test can never reach the user's queue or the real GitHub.
+// PATH and no update check, so a test can never reach the user's queue or
+// the real GitHub.
 func cleanEnv(t *testing.T, extra ...string) []string {
-	return append([]string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}, extra...)
+	return append([]string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin", "PRQ_UPDATE_CHECK=off"}, extra...)
 }
 
 // start runs bin as a server on a free port and waits for /api/health.

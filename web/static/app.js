@@ -285,6 +285,7 @@
     // Skip a sync status read before the last toggle or run, or during one:
     // it could put back the old position.
     if (!sync.busy && d.syncEpoch === sync.epoch) renderSync(d.summary.sync);
+    renderUpdate(d.summary.update);
     renderFilter(d.projects);
 
     var queued = [], reviewing = [], waiting = [];
@@ -334,6 +335,23 @@
       if (p[2]) node.appendChild(el("span", null, [p[1] + " ", el("b", { text: String(p[0]) })]));
       else node.appendChild(el("span", null, [el("b", { text: String(p[0]) }), " " + p[1]]));
     });
+  }
+
+  // A newer prq release, from the "update" block of /api/summary. The server
+  // only reports release pages on prq's GitHub; the prefix check is a second
+  // guard, so the icon can never link anywhere else.
+  var RELEASES = "https://github.com/thakreyn/prq/releases/";
+  function renderUpdate(u) {
+    var link = $("update-link");
+    var show = !!(u && u.available && typeof u.url === "string" && u.url.indexOf(RELEASES) === 0);
+    link.hidden = !show;
+    if (!show) return;
+    var label = "prq " + u.latest + " is available (you have " + u.current + "). Open the release notes";
+    if (link.getAttribute("href") !== u.url) link.setAttribute("href", u.url);
+    if (link.getAttribute("aria-label") !== label) {
+      link.setAttribute("aria-label", label);
+      link.setAttribute("title", "prq " + u.latest + " is available");
+    }
   }
 
   function analyticsHref() {
