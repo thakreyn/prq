@@ -1,5 +1,6 @@
-// A short browser smoke test of the GitHub sync icon and popover. Run by
-// scripts/browser.sh, which starts a sandbox syncing with a fake GitHub:
+// A short browser smoke test of the GitHub sync icon and popover, and of moving
+// PRs back from the card menus. Run by scripts/browser.sh, which starts a
+// sandbox syncing with a fake GitHub:
 //
 //   node scripts/browser.js PRQ_URL FAKE_GITHUB_URL
 //
@@ -123,6 +124,82 @@ test("keyboard: focus opens it, Space toggles without closing it or losing focus
   await page.keyboard.press("Escape");
   eq(await popOpen(page), false, "open after Escape");
   eq(await active(page), "sync-btn", "focus after Escape");
+  await page.context().close();
+});
+
+// addPR adds a PR on a host sync ignores and moves it through actions.
+let added = 0;
+async function addPR(...actions) {
+  const n = ++added;
+  const pr = await prq("POST", "/api/prs", { link: `https://review.test/${n}`, title: `Browser test ${n}` });
+  for (const a of actions) await prq("POST", `/api/prs/${pr.id}/${a}`);
+  return pr;
+}
+
+const inLane = (page, lane, id) => page.$(`#lane-${lane} [data-id="${id}"]:not(.leaving)`);
+
+// choose opens the "..." menu of a PR in a lane and clicks an item.
+// Scrolling closes an open menu, so the scroll to the card has to be over first.
+async function choose(page, lane, id, label) {
+  const more = page.locator(`#lane-${lane} [data-id="${id}"] [aria-label="More actions"]`);
+  await more.evaluate((el) => new Promise((settled) => {
+    el.scrollIntoView({ block: "center", inline: "center" });
+    requestAnimationFrame(() => requestAnimationFrame(settled));
+  }));
+  await more.click();
+  await page.click(`#menu button:text-is("${label}")`);
+}
+
+for (const [lane, actions] of [["reviewing", ["pick"]], ["waiting", ["pick", "comment"]]]) {
+  test(`a PR in ${lane} goes back to the queue`, async () => {
+    const pr = await addPR(...actions);
+    const page = await openPage();
+    await choose(page, lane, pr.id, "Back to queue");
+    await waitUntil("the card in the queue", () => inLane(page, "queued", pr.id));
+    eq(!!(await inLane(page, lane, pr.id)), false, `card still in ${lane}`);
+    eq((await prq("GET", `/api/prs/${pr.id}`)).status, "queued", "saved status");
+    await page.context().close();
+  });
+}
+
+for (const [label, lane, status] of [
+  ["Back to queue", "queued", "queued"],
+  ["Back to reviewing", "reviewing", "reviewing"],
+  ["Back to waiting on author", "waiting", "waiting_on_author"],
+]) {
+  test(`a dropped PR: ${label}`, async () => {
+    const pr = await addPR();
+    const page = await openPage();
+    await choose(page, "queued", pr.id, "Drop");
+    await waitUntil("the PR in the dropped list", () => inLane(page, "dropped", pr.id));
+    await page.click("#dropped summary");
+    await choose(page, "dropped", pr.id, label);
+    await waitUntil(`the card in ${lane}`, () => inLane(page, lane, pr.id));
+    eq(!!(await inLane(page, "dropped", pr.id)), false, "still in the dropped list");
+    eq((await prq("GET", `/api/prs/${pr.id}`)).status, status, "saved status");
+    await page.context().close();
+  });
+}
+
+test("a PR sent back to the head of a full queue is in view", async () => {
+  const pr = await addPR("pick");
+  await prq("PATCH", `/api/prs/${pr.id}`, { priority: 0 });
+  const page = await openPage();
+  await choose(page, "reviewing", pr.id, "Back to queue");
+  await waitUntil("the card in the queue", () => inLane(page, "queued", pr.id));
+  await waitUntil("the card in view", async () => {
+    const [card, row] = await page.$eval(`#lane-queued [data-id="${pr.id}"]`, (c) =>
+      [c.getBoundingClientRect().left, c.parentNode.getBoundingClientRect().left]);
+    return card >= row;
+  });
+  await page.context().close();
+});
+
+test("a completed PR goes back to the queue", async () => {
+  const pr = await addPR("pick", "done");
+  const page = await openPage();
+  await choose(page, "done", pr.id, "Back to queue");
+  await waitUntil("the card in the queue", () => inLane(page, "queued", pr.id));
   await page.context().close();
 });
 

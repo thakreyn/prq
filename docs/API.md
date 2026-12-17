@@ -44,7 +44,7 @@ prq tracks the pull requests waiting for my review. It runs on this machine only
 | `tags` | Tag names. Created on first use. |
 | `priority` | Integer: `0` urgent, `1` high, `2` normal (default), `3` low. |
 | `status` | `queued`, `reviewing`, `waiting_on_author`, `done`, `dropped`. |
-| `picked_at` | First time the PR moved to `reviewing`. Set once. |
+| `picked_at` | First time the PR moved to `reviewing`. Cleared on `requeue`, so the next pick sets it again; otherwise set once. |
 | `closed_at` | Time the PR moved to `done` or `dropped`. Cleared on `reopen`. |
 | `remote_id` | GitHub's node ID for the PR, set by [GitHub sync](#github-sync). `null` for PRs sync has not seen. |
 | `last_review_sha` | Head commit of the PR at my latest review on GitHub, as sync last saw it. `null` until sync sees a review. |
@@ -61,6 +61,7 @@ queued ──pick──▶ reviewing ──comment──▶ waiting_on_author
 
 reviewing | waiting_on_author ──done──▶ done
 queued | reviewing | waiting_on_author ──drop──▶ dropped
+reviewing | waiting_on_author ──requeue──▶ queued
 done | dropped ──reopen──▶ queued
 ```
 
@@ -113,6 +114,7 @@ Every write to a PR records one or more events. They form the audit log used for
 | `resumed` | `resume` | `{}` |
 | `done` | `done` | `{}` |
 | `dropped` | `drop` | `{}` |
+| `requeued` | `requeue` | `{}` |
 | `reopened` | `reopen` | `{}` |
 | `priority_changed` | priority changed by `PATCH` | `{"from": 2, "to": 0}` |
 | `updated` | any other field changed by `PATCH` | `{"<field>": {"from": ..., "to": ...}}` |
@@ -188,7 +190,7 @@ Removes a PR added by mistake, along with its events. Returns `204`. Use `drop` 
 
 #### `POST /api/prs/{id}/{action}` - move a PR
 
-`action` is one of `pick`, `comment`, `resume`, `done`, `drop`, `reopen`. The body is optional: `{"note": "..."}`.
+`action` is one of `pick`, `comment`, `resume`, `done`, `drop`, `requeue`, `reopen`. The body is optional: `{"note": "..."}`.
 
 ```bash
 curl -s -X POST localhost:7777/api/prs/12/pick
@@ -356,10 +358,10 @@ Window:
 
 Per PR, from the event log. Only the PR's latest lifecycle counts: it starts at its last `reopened` event, or at `created_at` if it was never reopened.
 
-- `wait_seconds`: first `picked` after the start, minus the start. `null` if it was never picked (dropped from the queue). `picked_at` is that pick.
-- `review_seconds`: total time in `reviewing` (from `picked` or `resumed` to `commented`, `done` or `dropped`).
-- `author_seconds`: total time in `waiting_on_author` (from `commented` to `resumed`, `done` or `dropped`).
-- `rounds`: number of review stretches, so 1 plus the number of `resumed`. 0 if never picked.
+- `wait_seconds`: total time in `queued`: from the start to the first `picked`, plus any time back in the queue after a `requeued`. `null` if it was never picked (dropped from the queue). `picked_at` is the first pick.
+- `review_seconds`: total time in `reviewing` (from `picked` or `resumed` to `commented`, `requeued`, `done` or `dropped`).
+- `author_seconds`: total time in `waiting_on_author` (from `commented` to `resumed`, `requeued`, `done` or `dropped`).
+- `rounds`: number of review stretches (`picked` or `resumed`), not counting one that ended in `requeued`. 0 if never picked.
 - `turnaround_seconds`: the closing `done` or `dropped` event minus the start (`closed_at` if there is no such event). For a `done` PR it equals wait + review + author time.
 - `timeline`: the lifecycle's state events in order, starting with `added` or `reopened`.
 

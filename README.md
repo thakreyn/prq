@@ -165,8 +165,11 @@ queued ──pick──▶ reviewing ──comment──▶ waiting_on_author
 
 reviewing | waiting_on_author ──done──▶ done
 queued | reviewing | waiting_on_author ──drop──▶ dropped
+reviewing | waiting_on_author ──requeue──▶ queued
 done | dropped ──reopen──▶ queued
 ```
+
+On the dashboard, `requeue` is **Back to queue** in a card's `⋯` menu. Dropped PRs from the last 30 days are listed under the completed ones; their `⋯` menu, like a completed PR's, puts them back in the queue, in review or waiting on the author.
 
 Every move is recorded as an event. With [GitHub sync](#github-sync) on, sync makes some of these moves too: it adds PRs (an `added` event), moves them as you review on GitHub and as your review is requested again, and moves them to `done` or `dropped` when they are merged or closed on GitHub (picking a queued PR first if you had reviewed it). Events made by sync carry `"source": "github"` in their `data`, so the log and analytics can tell them from your clicks. Sync only makes moves the state machine allows, and never undoes one of yours: it acts only on GitHub changes newer than its last look at the PR.
 
@@ -245,7 +248,7 @@ A push alone does not move a PR: only a new review request does. Draft (pending)
 
 PRs you added by hand are matched by host, repository (ignoring case) and number, not by link, so a `…/pull/481/files` link is not added twice. Moves are logged with `"source": "github"` and a `github_event` that says why.
 
-If you move a PR yourself, sync leaves it alone. It only acts on GitHub changes after both its last look at the PR and your last move of it (a pick, comment, resume, done, drop or reopen, from the dashboard or an agent). So if you resume a PR by hand right after reviewing, the next sync does not move it back, and a PR you drop while it is still requested is only reopened for a request made after you dropped it. An open PR that sync sees for the first time, or that you added by hand, starts from what GitHub shows then: its earlier reviews are history and move nothing. A done or dropped PR is reopened only for a request made after your last move of it, also the first time sync sees it.
+If you move a PR yourself, sync leaves it alone. It only acts on GitHub changes after both its last look at the PR and your last move of it (a pick, comment, resume, done, drop, requeue or reopen, from the dashboard or an agent). So if you resume a PR by hand right after reviewing, the next sync does not move it back, and a PR you drop while it is still requested is only reopened for a request made after you dropped it. An open PR that sync sees for the first time, or that you added by hand, starts from what GitHub shows then: its earlier reviews are history and move nothing. A done or dropped PR is reopened only for a request made after your last move of it, also the first time sync sees it.
 
 Sync compares the time of your last move, from this computer's clock, with times from GitHub. If the clock is wrong by some seconds, a GitHub change made within those seconds of your move can be ignored or counted. Keep the clock set automatically, as macOS does by default.
 

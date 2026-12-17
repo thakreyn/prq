@@ -181,6 +181,58 @@ func TestStateMachineAllowedMoves(t *testing.T) {
 	}
 }
 
+// TestRequeue: a picked PR goes back to its old place in the queue, and the
+// next pick starts the clock again.
+func TestRequeue(t *testing.T) {
+	for _, path := range [][]string{{"pick"}, {"pick", "comment"}, {"pick", "comment", "resume"}} {
+		t.Run(strings.Join(path, ","), func(t *testing.T) {
+			e := newEnv(t)
+			first := e.add(map[string]any{"link": "https://github.com/acme/api/pull/1"})
+			e.tick(time.Minute)
+			e.add(map[string]any{"link": "https://github.com/acme/api/pull/2"})
+			var from string
+			for _, a := range path {
+				e.tick(time.Hour)
+				from = e.move(first.ID, a, 200).Status
+			}
+
+			e.tick(time.Hour)
+			p := e.move(first.ID, "requeue", 200)
+			if p.Status != "queued" || p.PickedAt != nil || p.ClosedAt != nil || p.CreatedAt != first.CreatedAt {
+				t.Fatalf("after requeue: %+v", p)
+			}
+			ev := e.events(first.ID)[0]
+			if ev.Type != "requeued" || *ev.FromStatus != from || *ev.ToStatus != "queued" {
+				t.Fatalf("requeue event: %+v", ev)
+			}
+
+			e.tick(time.Hour)
+			var next store.PR
+			if code := e.do("POST", "/api/prs/pick-next", nil, &next); code != 200 || next.ID != first.ID {
+				t.Fatalf("pick-next: status %d, PR %d, want PR %d", code, next.ID, first.ID)
+			}
+			if next.PickedAt == nil || *next.PickedAt != ts(e.now) {
+				t.Fatalf("picked_at after picking again: %+v", next)
+			}
+		})
+	}
+}
+
+func TestRequeueForbidden(t *testing.T) {
+	e := newEnv(t)
+	for i, path := range [][]string{{}, {"pick", "done"}, {"drop"}} {
+		pr := e.add(map[string]any{"link": fmt.Sprintf("https://github.com/acme/api/pull/%d", i+1)})
+		for _, a := range path {
+			e.move(pr.ID, a, 200)
+		}
+		before := len(e.events(pr.ID))
+		e.move(pr.ID, "requeue", 409)
+		if after := len(e.events(pr.ID)); after != before {
+			t.Errorf("requeue after %v wrote an event", path)
+		}
+	}
+}
+
 func TestStateMachineForbiddenMoves(t *testing.T) {
 	e := newEnv(t)
 	queued := e.add(map[string]any{"link": "https://github.com/acme/api/pull/1"})
