@@ -2,7 +2,7 @@
 
 A local queue for the pull requests you have been asked to review.
 
-prq is one Go binary. It serves a dashboard and a JSON API on `127.0.0.1:7777` and stores everything in a single SQLite file. Coding agents add PRs through the API; you move them along from the dashboard. There is no account and no server but your own. Out of the box prq makes no network calls at all. If you turn on [GitHub sync](#github-sync), which is off until you do, prq also reads your review requests from GitHub with your own token, adds them to the queue, and finishes PRs that are merged or closed. It only reads from GitHub; it never writes there.
+prq is one Go binary. It serves a dashboard and a JSON API on `127.0.0.1:7777` and stores everything in a single SQLite file. Coding agents add PRs through the API; you move them along from the dashboard. There is no account and no server but your own. prq never sends your data anywhere, and never changes anything outside its own database. If you turn on [GitHub sync](#github-sync), which is off until you do, prq also reads your review requests from GitHub with your own token, adds them to the queue, and finishes PRs that are merged or closed. It only reads from GitHub; it never writes there.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
