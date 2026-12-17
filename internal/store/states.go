@@ -18,6 +18,7 @@ var moves = map[string]move{
 	"resume":  {[]string{"waiting_on_author"}, "reviewing", "resumed"},
 	"done":    {[]string{"reviewing", "waiting_on_author"}, "done", "done"},
 	"drop":    {[]string{"queued", "reviewing", "waiting_on_author"}, "dropped", "dropped"},
+	"requeue": {[]string{"reviewing", "waiting_on_author"}, "queued", "requeued"},
 	"reopen":  {[]string{"done", "dropped"}, "queued", "reopened"},
 }
 
@@ -27,8 +28,8 @@ func IsAction(action string) bool {
 	return ok
 }
 
-// Move applies a state action (pick, comment, resume, done, drop, reopen)
-// to a PR and records the matching event.
+// Move applies a state action (pick, comment, resume, done, drop,
+// requeue, reopen) to a PR and records the matching event.
 func (s *Store) Move(id int64, action, note string) (*PR, error) {
 	return s.MoveWithData(id, action, note, nil)
 }
@@ -68,6 +69,10 @@ func move1(tx *sql.Tx, id int64, action, note string, data map[string]any, now s
 		args = append(args, now)
 	case "queued":
 		q += `, closed_at = NULL`
+		if action == "requeue" {
+			// The PR is waiting again, so the next pick sets picked_at anew.
+			q += `, picked_at = NULL`
+		}
 	}
 	if _, err := tx.Exec(q+` WHERE id = ?`, append(args, id)...); err != nil {
 		return nil, err

@@ -52,6 +52,7 @@ curl -s -X POST localhost:7777/api/prs -H 'Content-Type: application/json' -d '{
 | author pushed, back to it | `resume` |
 | approved / merged / finished | `done` |
 | not reviewing it after all | `drop` |
+| put it back in the queue, picked it by mistake | `requeue` |
 | undo a done or drop | `reopen` |
 
 `POST /api/prs/pick-next` picks the head of the queue. A `409` means the move is not allowed from the current status; tell the user the current status.

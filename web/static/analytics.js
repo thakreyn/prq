@@ -499,7 +499,7 @@
   }
 
   // Segment bar and step list from the PR's event timeline.
-  var PHASE = { added: "queued", reopened: "queued", picked: "review", resumed: "review", commented: "author" };
+  var PHASE = { added: "queued", reopened: "queued", requeued: "queued", picked: "review", resumed: "review", commented: "author" };
   var PHASE_STYLE = {
     queued: ["var(--s3)", "Queued"],
     review: ["var(--s1)", "Review round"],
@@ -521,17 +521,20 @@
       var next = evs[i + 1] ? Date.parse(evs[i + 1].at) : null;
       var phase = PHASE[e.type];
       if (phase && next != null) {
-        if (phase === "review") round++;
+        // Put back without a comment: shown, but not a round.
+        var undone = phase === "review" && evs[i + 1].type === "requeued";
+        if (phase === "review" && !undone) round++;
         var style = PHASE_STYLE[phase];
         var span = (next - at) / 1000;
         bar.appendChild(el("i", {
-          title: style[1] + (phase === "review" ? " " + round : "") + " " + fmt(span),
+          title: style[1] + (phase === "review" && !undone ? " " + round : "") + " " + fmt(span),
           style: "width:" + Math.max(0.6, ((next - at) / total) * 100).toFixed(2) + "%;background:" + style[0]
         }));
       }
       var what = null;
       if (e.type === "added") what = "added";
       else if (e.type === "reopened") what = "reopened";
+      else if (e.type === "requeued") what = "back to the queue";
       else if (e.type === "picked") what = "picked after " + fmt((at - start) / 1000);
       else if (e.type === "commented") what = next != null ? "commented, author had it " + fmt((next - at) / 1000) : "commented";
       else if (e.type === "done") what = "done, " + fmt((at - start) / 1000) + " end to end";
