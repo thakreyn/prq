@@ -240,7 +240,8 @@ The numbers behind the dashboard header. Optional `?project=name`.
   "week_start": "2026-10-26T18:30:00Z",
   "median_wait_seconds": 18000,
   "median_review_seconds": 5400,
-  "sync": { "enabled": true, "state": "ok", "code": "ok", "message": "...", "last_run": "...", "next_run": "...", "tracked": 12, "added": 1 }
+  "sync": { "enabled": true, "state": "ok", "code": "ok", "message": "...", "last_run": "...", "next_run": "...", "tracked": 12, "added": 1 },
+  "update": { "enabled": true, "current": "v0.3.0", "latest": "v0.4.0", "url": "https://github.com/thakreyn/prq/releases/tag/v0.4.0", "available": true, "checked_at": "..." }
 }
 ```
 
@@ -248,6 +249,7 @@ The numbers behind the dashboard header. Optional `?project=name`.
 - `median_wait_seconds`: median of `picked_at - created_at` over PRs picked in the last 30 days. `null` if there are none.
 - `median_review_seconds`: median of `closed_at - picked_at` over PRs done in the last 30 days. `null` if there are none.
 - `sync`: the [GitHub sync status](#get-apisync---sync-status), the same as `GET /api/sync`. It is not filtered by `project`. The dashboard reads it on its usual refresh.
+- `update`: what the [update check](#update-check) knows, the same as in `GET /api/health`.
 
 ### GitHub sync
 
@@ -397,13 +399,29 @@ Write through the HTTP API, not the file, so every change lands in the audit log
 
 ### Other
 
-- `GET /api/health` returns `{"ok": true, "version": "v0.1.0"}`. `version` is the release tag the binary was built from, a Go pseudo-version between releases, or `dev` for builds without git information (see "Versions and releases" in the README).
-- `GET /api/config` returns `{"name": "...", "sync": true}`. `name` is the dashboard greeting name, empty when none is set; a name saved with `PUT` wins, otherwise it is `-name`, then `PRQ_NAME`. `sync` is whether [GitHub sync](#github-sync) is on.
-- `PUT /api/config` saves the fields it is sent, `name`, `sync` or both, and returns the new config. Other fields are ignored. A body with neither, a body that is not a JSON object, `name` that is not a string, or `sync` that is not `true` or `false` is `400`. Every field is checked before anything is saved, so a bad field saves nothing; if saving one field fails after the other was applied, the other is put back.
+- `GET /api/health` returns `{"ok": true, "version": "v0.1.0", "update": {...}}`. `version` is the release tag the binary was built from, a Go pseudo-version between releases, or `dev` for builds without git information (see "Versions and releases" in the README). `update` is described under [Update check](#update-check).
+- `GET /api/config` returns `{"name": "...", "sync": true, "update_check": true}`. `name` is the dashboard greeting name, empty when none is set; a name saved with `PUT` wins, otherwise it is `-name`, then `PRQ_NAME`. `sync` is whether [GitHub sync](#github-sync) is on. `update_check` is whether the [update check](#update-check) is switched on: `false` after `{"update_check": false}`, and always `false` when `-update-check=false` or `PRQ_UPDATE_CHECK=off`.
+- `PUT /api/config` saves the fields it is sent, any of `name`, `sync` and `update_check`, and returns the new config. Other fields are ignored. A body with none of them, a body that is not a JSON object, `name` that is not a string, or `sync` or `update_check` that is not `true` or `false` is `400`. Every field is checked before anything is saved, so a bad field saves nothing; if saving one field fails after others were applied, they are put back.
   - `{"name": "Ada"}` saves the greeting name. Surrounding space is trimmed. `{"name": ""}` clears the saved name, so `-name` / `PRQ_NAME` applies again (the response shows it). At most 80 characters, no control characters; otherwise `400`. The dashboard does this when you double-click the greeting.
   - `{"sync": true}` or `{"sync": false}` turns GitHub sync on or off at once, without a restart, and the choice survives restarts. Turning it on runs a sync right away. In a build without sync, `{"sync": true}` is `409`.
+  - `{"update_check": false}` stops the update check, and the choice survives restarts; `{"update_check": true}` turns it back on, and checks right away if a check is due. When `-update-check=false` or `PRQ_UPDATE_CHECK=off`, `true` is `409`.
 - `GET /api/docs` returns this file as `text/markdown`.
 - `GET /analytics` serves the analytics page; `GET /` serves the queue.
+
+### Update check
+
+About a minute after start, then once a day, prq asks `https://api.github.com/repos/thakreyn/prq/releases/latest` for the latest release, without a token. The answer is saved in `settings` (`update_latest`), so a restart does not ask again. After a failure it tries again six hours later. Builds that report `dev` never check. prq only reports a release; it never downloads or installs one.
+
+The `update` block in `GET /api/health` and `GET /api/summary`:
+
+```json
+{ "enabled": true, "current": "v0.3.0", "latest": "v0.4.0", "url": "https://github.com/thakreyn/prq/releases/tag/v0.4.0", "available": true, "checked_at": "2026-12-17T09:00:00Z" }
+```
+
+- `enabled`: whether prq checks: not switched off, not turned off by flag or environment, and not a `dev` build.
+- `current`: the running version.
+- `latest`, `url`, `checked_at`: the last answer, its release page and when it came. Left out before the first answer. A saved answer stays when checks are switched off.
+- `available`: `latest` is newer than `current`, by semantic versioning. A build between releases (a pseudo-version such as `v0.3.1-0.2026...`) counts as newer than the release before it and older than the next one.
 
 ## Schema
 
@@ -454,7 +472,7 @@ CREATE TABLE sync_runs (    -- one row per sync, the newest 500 kept; never hold
   rate_remaining INTEGER
 );
 
-CREATE TABLE settings (     -- key/value; "name" is the greeting name, "github_sync" is on/off
+CREATE TABLE settings (     -- key/value; "name" is the greeting name, "github_sync" is on/off, "update_check" is "off" when switched off, "update_latest" is the last update answer
   key        TEXT PRIMARY KEY,
   value      TEXT NOT NULL,
   updated_at TEXT NOT NULL

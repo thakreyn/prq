@@ -253,6 +253,30 @@ func TestPlistScript(t *testing.T) {
 		}
 	})
 
+	t.Run("PRQ_UPDATE_CHECK", func(t *testing.T) {
+		for env, off := range map[string]bool{"off": true, " OFF ": true, "no": true, "0": true, "on": false, "": false, "yes": false} {
+			out := filepath.Join(t.TempDir(), "com.prq.plist")
+			if msg, err := runPlist(t, out, home, nil, "PRQ_UPDATE_CHECK="+env); err != nil {
+				t.Fatalf("PRQ_UPDATE_CHECK=%q: %v\n%s", env, err, msg)
+			}
+			data, _ := os.ReadFile(out)
+			want := append([]string{}, base...)
+			if off {
+				want = append(want, "-update-check=false")
+			}
+			if got := programArguments(t, data); !reflect.DeepEqual(got, want) {
+				t.Fatalf("PRQ_UPDATE_CHECK=%q: ProgramArguments = %q, want %q", env, got, want)
+			}
+		}
+		out := filepath.Join(t.TempDir(), "com.prq.plist")
+		if msg, err := runPlist(t, out, home, nil, "PRQ_UPDATE_CHECK=sometimes"); err == nil {
+			t.Fatalf("plist.sh accepted PRQ_UPDATE_CHECK=sometimes\n%s", msg)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Fatal("plist written for a bad PRQ_UPDATE_CHECK")
+		}
+	})
+
 	t.Run("bad name keeps old plist", func(t *testing.T) {
 		dir := t.TempDir()
 		out := filepath.Join(dir, "com.prq.plist")
@@ -270,4 +294,33 @@ func TestPlistScript(t *testing.T) {
 			t.Fatalf("temp files left behind: %v", left)
 		}
 	})
+}
+
+func TestUpdateAllowed(t *testing.T) {
+	for _, c := range []struct {
+		flagSet, flagValue bool
+		env                string
+		want, wantErr      bool
+	}{
+		{false, true, "", true, false},
+		{false, true, "off", false, false},
+		{false, true, " NO ", false, false},
+		{false, true, "0", false, false},
+		{false, true, "on", true, false},
+		{false, true, "maybe", true, true},
+		{true, false, "on", false, false}, // the flag wins
+		{true, true, "off", true, false},
+	} {
+		got, err := updateAllowed(c.flagSet, c.flagValue, c.env)
+		if got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("updateAllowed(%v, %v, %q) = %v, %v; want %v, err %v", c.flagSet, c.flagValue, c.env, got, err, c.want, c.wantErr)
+		}
+	}
+	o, err := parseFlags([]string{"-update-check=false"}, io.Discard)
+	if err != nil || o.upd || !o.updSet {
+		t.Fatalf("-update-check=false: %+v, %v", o, err)
+	}
+	if o, _ := parseFlags(nil, io.Discard); !o.upd || o.updSet {
+		t.Fatalf("default: %+v", o)
+	}
 }

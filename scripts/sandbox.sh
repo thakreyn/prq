@@ -105,7 +105,8 @@ PY
         syncargs=(-github-token-cmd "echo $FAKE_GITHUB_TOKEN" -sync-interval 1h)
         syncenv=(PRQ_GITHUB_URL="$github")
       fi
-      env ${syncenv[@]+"${syncenv[@]}"} "${launch[@]}" "$dir/prq" -addr "127.0.0.1:$port" -db "$dir/prq.db" ${syncargs[@]+"${syncargs[@]}"} >"$dir/log" 2>&1 &
+      # Sandboxes never ask the real GitHub for a newer release.
+      env PRQ_UPDATE_CHECK=off ${syncenv[@]+"${syncenv[@]}"} "${launch[@]}" "$dir/prq" -addr "127.0.0.1:$port" -db "$dir/prq.db" ${syncargs[@]+"${syncargs[@]}"} >"$dir/log" 2>&1 &
       echo $! >"$dir/pid"
       ok=""
       for _ in $(seq 1 50); do curl -sf "$url/api/health" >/dev/null && { ok=1; break; }; sleep 0.1; done

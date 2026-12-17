@@ -24,6 +24,7 @@ import (
 	"github.com/thakreyn/prq/internal/ghsync"
 	"github.com/thakreyn/prq/internal/store"
 	"github.com/thakreyn/prq/internal/syncstore"
+	"github.com/thakreyn/prq/internal/update"
 	"github.com/thakreyn/prq/web"
 )
 
@@ -32,6 +33,7 @@ type options struct {
 	addr, db, name string
 	version        bool
 	sync, syncSet  bool // syncSet: -sync was given, so it wins over PRQ_SYNC
+	upd, updSet    bool // updSet: -update-check was given, so it wins over PRQ_UPDATE_CHECK
 	tokenCmd       string
 	syncInterval   time.Duration
 	args           []string // what is left: empty, or "sync check"
@@ -50,6 +52,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs.BoolVar(&o.version, "version", false, "print the version and exit")
 	fs.BoolVar(&o.sync, "sync", false, "sync with GitHub when nothing is saved from the dashboard (default $PRQ_SYNC, else off)")
 	fs.StringVar(&o.tokenCmd, "github-token-cmd", "gh auth token", "command that prints a GitHub token (PRQ_GITHUB_TOKEN wins when set)")
+	fs.BoolVar(&o.upd, "update-check", true, "check once a day for a new prq release; false never checks (default $PRQ_UPDATE_CHECK, else on)")
 	fs.DurationVar(&o.syncInterval, "sync-interval", 2*time.Minute, "time between syncs with GitHub (at least 30s)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: prq [flags]             serve the queue")
@@ -73,8 +76,11 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		return nil, fmt.Errorf("unknown command %q", strings.Join(rest, " "))
 	}
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "sync" {
+		switch f.Name {
+		case "sync":
 			o.syncSet = true
+		case "update-check":
+			o.updSet = true
 		}
 	})
 	o.args = rest
@@ -139,11 +145,28 @@ func main() {
 		engine.Start(ctx)
 	}()
 
+	allowed, err := updateAllowed(o.updSet, o.upd, os.Getenv("PRQ_UPDATE_CHECK"))
+	if err != nil {
+		log.Print(err)
+	}
+	checker := update.New(update.Config{
+		Current: ver,
+		Allowed: allowed,
+		Store:   st,
+		URL:     os.Getenv("PRQ_UPDATE_URL"),
+		Logf:    log.Printf,
+	})
+	checkerDone := make(chan struct{})
+	go func() {
+		defer close(checkerDone)
+		checker.Start(ctx)
+	}()
+
 	static, err := fs.Sub(web.FS, "static")
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Addr: o.addr, Handler: api.Handler(st, static, docs.API, greeting, ver, engine), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: o.addr, Handler: api.Handler(st, static, docs.API, greeting, ver, engine, checker), ReadHeaderTimeout: 10 * time.Second}
 
 	go func() {
 		<-ctx.Done()
@@ -152,13 +175,31 @@ func main() {
 		srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("prq %s listening on http://%s (db %s, github sync %s)", ver, o.addr, path, onOff(engine.Status().Enabled))
+	log.Printf("prq %s listening on http://%s (db %s, github sync %s, update check %s)", ver, o.addr, path, onOff(engine.Status().Enabled), onOff(checker.Status().Enabled))
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
-	// The engine stops with ctx; wait so no sync write races st.Close.
+	// The engine and checker stop with ctx; wait so no write races st.Close.
 	<-engineDone
+	<-checkerDone
 	log.Printf("prq stopped")
+}
+
+// updateAllowed is whether prq may check for updates: the -update-check
+// flag when given, else PRQ_UPDATE_CHECK, else on. Off here means never,
+// whatever is saved from the API. A bad PRQ_UPDATE_CHECK leaves it on and
+// returns an error to log.
+func updateAllowed(flagSet, flagValue bool, env string) (bool, error) {
+	if flagSet {
+		return flagValue, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "", "on", "true", "1", "yes":
+		return true, nil
+	case "off", "false", "0", "no":
+		return false, nil
+	}
+	return true, fmt.Errorf("PRQ_UPDATE_CHECK=%q is not on or off; the update check stays on", env)
 }
 
 func onOff(b bool) string {

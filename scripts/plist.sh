@@ -3,7 +3,9 @@
 #
 #   scripts/plist.sh ~/Library/LaunchAgents/com.prq.plist
 #
-# Reads HOME and, optionally, PRQ_NAME from the environment. Both are
+# Reads HOME and, optionally, PRQ_NAME and PRQ_UPDATE_CHECK from the
+# environment. PRQ_UPDATE_CHECK=off records -update-check=false, so prq never
+# checks for a new release. Both are
 # XML-escaped and never pass through sed or the shell, so any name is safe.
 # Without PRQ_NAME the -name argument is left out. The file is written to a
 # temp file first, so a failure never leaves a broken plist behind.
@@ -32,6 +34,14 @@ if [ -n "$name" ]; then
   fi
 fi
 
+# The update check: on unless PRQ_UPDATE_CHECK says off.
+update_off=""
+case "$(printf '%s' "${PRQ_UPDATE_CHECK:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+  ""|on|true|1|yes) ;;
+  off|false|0|no) update_off=1 ;;
+  *) echo "PRQ_UPDATE_CHECK: must be on or off (got ${PRQ_UPDATE_CHECK})" >&2; exit 1 ;;
+esac
+
 # The GitHub CLI, for sync's token. Paths with quotes are not recorded:
 # prq splits -github-token-cmd on spaces, with quotes grouping words.
 gh_cmd=""
@@ -46,7 +56,7 @@ esac
 tmp=$(mktemp "$out.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 
-PLIST_HOME=$HOME PLIST_NAME=$name PLIST_GH=$gh_cmd awk '
+PLIST_HOME=$HOME PLIST_NAME=$name PLIST_GH=$gh_cmd PLIST_UPDATE_OFF=$update_off awk '
   function esc(s) {
     gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s)
     return s
@@ -60,9 +70,10 @@ PLIST_HOME=$HOME PLIST_NAME=$name PLIST_GH=$gh_cmd awk '
     }
     return out line
   }
-  BEGIN { home = esc(ENVIRON["PLIST_HOME"]); name = esc(ENVIRON["PLIST_NAME"]); gh = esc(ENVIRON["PLIST_GH"]) }
+  BEGIN { home = esc(ENVIRON["PLIST_HOME"]); name = esc(ENVIRON["PLIST_NAME"]); gh = esc(ENVIRON["PLIST_GH"]); updoff = ENVIRON["PLIST_UPDATE_OFF"] }
   name == "" && (/<string>-name<\/string>/ || /__NAME__/) { next }
   gh == "" && (/<string>-github-token-cmd<\/string>/ || /__GH_CMD__/) { next }
+  updoff == "" && /<string>-update-check=false<\/string>/ { next }
   { print put(put(put($0, "__HOME__", home), "__NAME__", name), "__GH_CMD__", gh) }
 ' "$tmpl" >"$tmp"
 

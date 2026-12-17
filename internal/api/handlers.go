@@ -8,6 +8,7 @@ import (
 
 	"github.com/thakreyn/prq/internal/ghsync"
 	"github.com/thakreyn/prq/internal/store"
+	"github.com/thakreyn/prq/internal/update"
 )
 
 func (s *server) createPR(w http.ResponseWriter, r *http.Request) {
@@ -302,8 +303,9 @@ func (s *server) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, struct {
 		*store.Summary
-		Sync ghsync.Status `json:"sync"`
-	}{sum, s.syncStatus()})
+		Sync   ghsync.Status `json:"sync"`
+		Update update.Status `json:"update"`
+	}{sum, s.syncStatus(), s.updateStatus()})
 }
 
 func (s *server) analytics(w http.ResponseWriter, r *http.Request) {
@@ -343,8 +345,9 @@ func deref(p *string) string {
 const nameSetting = "name"
 
 type config struct {
-	Name string `json:"name"`
-	Sync bool   `json:"sync"`
+	Name        string `json:"name"`
+	Sync        bool   `json:"sync"`
+	UpdateCheck bool   `json:"update_check"`
 }
 
 func (s *server) config() (*config, error) {
@@ -352,7 +355,7 @@ func (s *server) config() (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &config{Name: s.defaultName, Sync: s.syncStatus().Enabled}
+	c := &config{Name: s.defaultName, Sync: s.syncStatus().Enabled, UpdateCheck: s.updateOn()}
 	if saved != "" {
 		c.Name = saved
 	}
@@ -369,8 +372,10 @@ func (s *server) getConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 // putConfig saves the fields it is sent: the greeting name, sync on or off,
-// or both. An empty name clears the saved one, so the -name / PRQ_NAME
-// default applies again. Every field is checked before anything is saved.
+// the update check on or off, or any mix. An empty name clears the saved
+// one, so the -name / PRQ_NAME default applies again. Every field is checked
+// before anything is saved, and if a later save fails the earlier ones are
+// put back, so a failed request changes nothing.
 func (s *server) putConfig(w http.ResponseWriter, r *http.Request) {
 	var raw map[string]json.RawMessage
 	if err := decode(r, &raw, false); err != nil {
@@ -379,8 +384,9 @@ func (s *server) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	rawName, hasName := raw["name"]
 	rawSync, hasSync := raw["sync"]
-	if !hasName && !hasSync {
-		writeErr(w, http.StatusBadRequest, "send name, sync or both (use \"name\": \"\" to clear the name)")
+	rawUpd, hasUpd := raw["update_check"]
+	if !hasName && !hasSync && !hasUpd {
+		writeErr(w, http.StatusBadRequest, "send name, sync, update_check or a mix (use \"name\": \"\" to clear the name)")
 		return
 	}
 
@@ -410,25 +416,60 @@ func (s *server) putConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var updOn bool
+	if hasUpd {
+		var b *bool
+		if err := json.Unmarshal(rawUpd, &b); err != nil || b == nil {
+			writeErr(w, http.StatusBadRequest, "update_check must be true or false")
+			return
+		}
+		updOn = *b
+		if updOn && (s.upd == nil || !s.upd.Allowed()) {
+			writeErr(w, http.StatusConflict, "the update check is turned off with -update-check=false or PRQ_UPDATE_CHECK")
+			return
+		}
+	}
 
-	// Sync first: it is the change most likely to fail. If the name then
-	// fails to save, put sync back, so a failed request changes nothing.
-	switched := false
+	// Apply in order, the change most likely to fail first; undo the applied
+	// ones, last first, if a later one fails.
+	var undo []func()
+	rollback := func() {
+		for i := len(undo) - 1; i >= 0; i-- {
+			undo[i]()
+		}
+	}
 	if hasSync && s.sync != nil {
 		was := s.sync.Status().Enabled
 		if err := s.sync.SetEnabled(on); err != nil {
 			fail(w, err)
 			return
 		}
-		switched = was != on
+		if was != on {
+			undo = append(undo, func() {
+				if err := s.sync.SetEnabled(was); err != nil {
+					log.Printf("error: putting sync back after a failed save: %v", err)
+				}
+			})
+		}
+	}
+	if hasUpd && s.upd != nil {
+		was := s.upd.On()
+		if err := s.upd.SetEnabled(updOn); err != nil {
+			rollback()
+			fail(w, err)
+			return
+		}
+		if was != updOn {
+			undo = append(undo, func() {
+				if err := s.upd.SetEnabled(was); err != nil {
+					log.Printf("error: putting the update check back after a failed save: %v", err)
+				}
+			})
+		}
 	}
 	if hasName {
 		if err := s.st.SetSetting(nameSetting, name); err != nil {
-			if switched {
-				if rerr := s.sync.SetEnabled(!on); rerr != nil {
-					log.Printf("error: putting sync back after a failed name save: %v", rerr)
-				}
-			}
+			rollback()
 			fail(w, err)
 			return
 		}
