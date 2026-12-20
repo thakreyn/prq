@@ -106,6 +106,7 @@ var fakeMoves = map[string]struct {
 	"resume":  {[]string{"waiting_on_author"}, "reviewing"},
 	"done":    {[]string{"reviewing", "waiting_on_author"}, "done"},
 	"drop":    {[]string{"queued", "reviewing", "waiting_on_author"}, "dropped"},
+	"requeue": {[]string{"reviewing", "waiting_on_author"}, "queued"},
 	"reopen":  {[]string{"done", "dropped"}, "queued"},
 }
 

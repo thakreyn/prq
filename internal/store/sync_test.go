@@ -357,3 +357,25 @@ func TestLastManualMoves(t *testing.T) {
 		t.Fatalf("for b and c: got %v", got)
 	}
 }
+
+// TestRequeueIsAManualMove: without this, sync would replay a GitHub review
+// older than the requeue and take the PR out of the queue again.
+func TestRequeueIsAManualMove(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	at := func(m int) { t2 := now.Add(time.Duration(m) * time.Minute); st.Now = func() time.Time { return t2 } }
+	a := mustCreate(t, st, NewPR{Link: "https://github.com/acme/api/pull/1"})
+	for i, action := range []string{"pick", "requeue"} {
+		at(i + 1)
+		if _, err := st.Move(a.ID, action, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.LastManualMoves(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2026-10-28T12:02:00Z"; got[a.ID] != want {
+		t.Fatalf("last manual move %q, want the requeue at %s", got[a.ID], want)
+	}
+}
