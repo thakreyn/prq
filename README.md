@@ -123,7 +123,9 @@ curl -s -X PUT localhost:7777/api/config -d '{"update_check": false}'
 
 ```bash
 PRQ_UPDATE_CHECK=off make install
-``` prq only tells you about a release; it never downloads or installs one. To update, follow the release notes.
+```
+
+The plist then sets `PRQ_UPDATE_CHECK=off` in launchd's environment for prq, not a flag, so a binary rollback to a version without the update check still starts. prq only tells you about a release; it never downloads or installs one. To update, follow the release notes.
 
 ### Installing a specific version
 

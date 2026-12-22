@@ -74,6 +74,49 @@ func runPlist(t *testing.T, out, home string, name *string, extraEnv ...string) 
 	return cmd.CombinedOutput()
 }
 
+// plistEnv parses a plist and returns its EnvironmentVariables, empty
+// when there are none.
+func plistEnv(t *testing.T, data []byte) map[string]string {
+	t.Helper()
+	dec := xml.NewDecoder(strings.NewReader(string(data)))
+	dec.Strict = true
+	env := map[string]string{}
+	var text, lastKey, key string
+	depth, envDepth := 0, -1 // envDepth: depth of the EnvironmentVariables dict
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return env
+		}
+		if err != nil {
+			t.Fatalf("plist is not valid XML: %v\n%s", err, data)
+		}
+		switch tok := tok.(type) {
+		case xml.StartElement:
+			depth++
+			text = ""
+			if tok.Name.Local == "dict" && lastKey == "EnvironmentVariables" && envDepth < 0 {
+				envDepth = depth
+			}
+		case xml.CharData:
+			text += string(tok)
+		case xml.EndElement:
+			switch {
+			case tok.Name.Local == "key":
+				lastKey = text
+				if depth == envDepth+1 {
+					key = text
+				}
+			case tok.Name.Local == "dict" && depth == envDepth:
+				envDepth = -2 // done; never matches again
+			case tok.Name.Local == "string" && depth == envDepth+1:
+				env[key] = text
+			}
+			depth--
+		}
+	}
+}
+
 // programArguments parses a plist and returns its ProgramArguments strings.
 func programArguments(t *testing.T, data []byte) []string {
 	t.Helper()
@@ -253,6 +296,8 @@ func TestPlistScript(t *testing.T) {
 		}
 	})
 
+	// Recorded in launchd's environment, not as a flag: a binary from before
+	// the update check exits on -update-check, which would break a rollback.
 	t.Run("PRQ_UPDATE_CHECK", func(t *testing.T) {
 		for env, off := range map[string]bool{"off": true, " OFF ": true, "no": true, "0": true, "on": false, "": false, "yes": false} {
 			out := filepath.Join(t.TempDir(), "com.prq.plist")
@@ -260,12 +305,15 @@ func TestPlistScript(t *testing.T) {
 				t.Fatalf("PRQ_UPDATE_CHECK=%q: %v\n%s", env, err, msg)
 			}
 			data, _ := os.ReadFile(out)
-			want := append([]string{}, base...)
-			if off {
-				want = append(want, "-update-check=false")
+			if got := programArguments(t, data); !reflect.DeepEqual(got, base) {
+				t.Fatalf("PRQ_UPDATE_CHECK=%q: ProgramArguments = %q, want %q", env, got, base)
 			}
-			if got := programArguments(t, data); !reflect.DeepEqual(got, want) {
-				t.Fatalf("PRQ_UPDATE_CHECK=%q: ProgramArguments = %q, want %q", env, got, want)
+			want := map[string]string{}
+			if off {
+				want["PRQ_UPDATE_CHECK"] = "off"
+			}
+			if got := plistEnv(t, data); !reflect.DeepEqual(got, want) {
+				t.Fatalf("PRQ_UPDATE_CHECK=%q: EnvironmentVariables = %v, want %v", env, got, want)
 			}
 		}
 		out := filepath.Join(t.TempDir(), "com.prq.plist")

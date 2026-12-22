@@ -4,8 +4,10 @@
 #   scripts/plist.sh ~/Library/LaunchAgents/com.prq.plist
 #
 # Reads HOME and, optionally, PRQ_NAME and PRQ_UPDATE_CHECK from the
-# environment. PRQ_UPDATE_CHECK=off records -update-check=false, so prq never
-# checks for a new release. Both are
+# environment. PRQ_UPDATE_CHECK=off is recorded as an environment variable for
+# launchd, so prq never checks for a new release. Not as the
+# -update-check=false flag: versions before the update check would exit on
+# a flag they don't know, which breaks rolling back by replacing the binary. Both are
 # XML-escaped and never pass through sed or the shell, so any name is safe.
 # Without PRQ_NAME the -name argument is left out. The file is written to a
 # temp file first, so a failure never leaves a broken plist behind.
@@ -73,7 +75,7 @@ PLIST_HOME=$HOME PLIST_NAME=$name PLIST_GH=$gh_cmd PLIST_UPDATE_OFF=$update_off 
   BEGIN { home = esc(ENVIRON["PLIST_HOME"]); name = esc(ENVIRON["PLIST_NAME"]); gh = esc(ENVIRON["PLIST_GH"]); updoff = ENVIRON["PLIST_UPDATE_OFF"] }
   name == "" && (/<string>-name<\/string>/ || /__NAME__/) { next }
   gh == "" && (/<string>-github-token-cmd<\/string>/ || /__GH_CMD__/) { next }
-  updoff == "" && /<string>-update-check=false<\/string>/ { next }
+  updoff == "" && /<key>PRQ_UPDATE_CHECK<\/key>/ { next }
   { print put(put(put($0, "__HOME__", home), "__NAME__", name), "__GH_CMD__", gh) }
 ' "$tmpl" >"$tmp"
 
