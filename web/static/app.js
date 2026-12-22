@@ -5,6 +5,7 @@
   var name = ""; // from GET /api/config
   var POLL_MS = 10000;
   var STORE_KEY = "prq.project";
+  var DROPPED_DAYS = 30; // how far back the dropped list goes
   var IN_PROGRESS = ["reviewing", "waiting_on_author"];
 
   var state = {
@@ -233,16 +234,18 @@
       api("GET", "/api/events" + q({ type: "picked,commented,resumed", limit: 500 })).catch(function () { return { events: [] }; }),
       summaryP.then(function (s) {
         return api("GET", "/api/prs" + q({ status: "done", closed_since: s.week_start, project: project }));
-      })
+      }),
+      api("GET", "/api/prs" + q({
+        status: "dropped", project: project,
+        closed_since: new Date(Date.now() - DROPPED_DAYS * 86400000).toISOString()
+      }))
     ]).then(function (r) {
       var since = {};
       (r[3].events || []).forEach(function (ev) {
         // newest first: keep the first one seen per PR
         if (!(ev.pr_id in since)) since[ev.pr_id] = ev.created_at;
       });
-      var done = (r[4].prs || []).slice().sort(function (a, b) {
-        return Date.parse(b.closed_at) - Date.parse(a.closed_at);
-      });
+      var newestFirst = function (a, b) { return Date.parse(b.closed_at) - Date.parse(a.closed_at); };
       return {
         project: project,
         syncEpoch: syncEpoch,
@@ -250,7 +253,8 @@
         open: r[1].prs || [],
         projects: r[2].projects || [],
         since: since,
-        done: done
+        done: (r[4].prs || []).slice().sort(newestFirst),
+        dropped: (r[5].prs || []).slice().sort(newestFirst)
       };
     });
   }
@@ -299,13 +303,20 @@
     setCount("c-reviewing", reviewing.length);
     setCount("c-waiting", waiting.length);
     setCount("c-done", d.done.length);
+    setCount("c-dropped", d.dropped.length);
+    $("dropped").hidden = d.dropped.length === 0;
 
     $("pick-next").disabled = queued.length === 0;
 
-    reconcile($("lane-queued"), queued, cardFor);
+    // Scroll snap follows the card it was on, so a card added at the head
+    // would land off-screen. Stay at the start if that is where the row was.
+    var row = $("lane-queued"), atStart = row.scrollLeft <= 2;
+    reconcile(row, queued, cardFor);
+    if (atStart) row.scrollLeft = 0;
     reconcile($("lane-reviewing"), reviewing, cardFor);
     reconcile($("lane-waiting"), waiting, cardFor);
-    reconcile($("lane-done"), d.done, doneRowFor);
+    reconcile($("lane-done"), d.done, closedRowFor);
+    reconcile($("lane-dropped"), d.dropped, closedRowFor);
 
     state.firstRender = false;
   }
@@ -486,8 +497,11 @@
     ]);
   }
 
-  function doneRowFor(pr) {
-    var review = pr.picked_at && pr.closed_at
+  // A row for a done PR (how long the review took) or a dropped one (how long
+  // ago it was dropped).
+  function closedRowFor(pr) {
+    var dropped = pr.status === "dropped";
+    var review = !dropped && pr.picked_at && pr.closed_at
       ? (Date.parse(pr.closed_at) - Date.parse(pr.picked_at)) / 1000 : null;
     var ref = refOf(pr);
     return el("div", { class: "done-row", "data-id": pr.id }, [
@@ -497,8 +511,8 @@
       ]),
       el("span", {
         class: "dur",
-        title: review != null ? "Review took " + durFine(review) + ". Done " + when(pr.closed_at) : "Done " + when(pr.closed_at),
-        text: review != null ? durFine(review) : "n/a"
+        title: dropped ? "Dropped " + when(pr.closed_at) : review != null ? "Review took " + durFine(review) + ". Done " + when(pr.closed_at) : "Done " + when(pr.closed_at),
+        text: dropped ? ageText(pr) : review != null ? durFine(review) : "n/a"
       }),
       moreBtn(pr)
     ]);
@@ -507,7 +521,7 @@
   function actionBtn(pr, action, label, busy) {
     return el("button", {
       class: "btn", type: "button", disabled: busy,
-      onclick: function () { move(pr, action); }
+      onclick: function () { move(pr, [action]); }
     }, [label]);
   }
 
@@ -552,10 +566,16 @@
       }
     } else {
       menu.setAttribute("aria-label", "More actions");
+      var item = function (label, actions) {
+        items.push(el("button", { type: "button", role: "menuitem", onclick: function () { closeMenu(); move(pr, actions); } }, [label]));
+      };
       if (pr.status === "done" || pr.status === "dropped") {
-        items.push(el("button", { type: "button", role: "menuitem", onclick: function () { closeMenu(); move(pr, "reopen"); } }, ["Reopen"]));
+        item("Back to queue", ["reopen"]);
+        item("Back to reviewing", ["reopen", "pick"]);
+        item("Back to waiting on author", ["reopen", "pick", "comment"]);
       } else {
-        items.push(el("button", { type: "button", role: "menuitem", onclick: function () { closeMenu(); move(pr, "drop"); } }, ["Drop"]));
+        if (pr.status !== "queued") item("Back to queue", ["requeue"]);
+        item("Drop", ["drop"]);
       }
     }
     items.forEach(function (i) { menu.appendChild(i); });
@@ -606,15 +626,20 @@
 
   // ---------- writes ----------
 
-  var PAST = { pick: "Picked", comment: "Marked as commented", resume: "Resumed", done: "Marked done", drop: "Dropped", reopen: "Reopened" };
+  // Moves worth a toast: the card lands somewhere the user may not be looking.
+  var PAST = { drop: "Dropped", requeue: "Back in the queue:", reopen: "Reopened" };
 
-  function move(pr, action) {
+  // move runs state actions on a PR, in order. If one fails, the PR stays
+  // where the ones before it put it, and the refresh shows that.
+  function move(pr, actions) {
     if (state.pending[pr.id]) return;
     state.pending[pr.id] = true;
     render();
-    api("POST", "/api/prs/" + pr.id + "/" + action)
+    actions.reduce(function (p, action) {
+      return p.then(function () { return api("POST", "/api/prs/" + pr.id + "/" + action); });
+    }, Promise.resolve())
       .then(function () {
-        if (action === "drop" || action === "reopen") toast(PAST[action] + " " + (refOf(pr) || titleOf(pr)) + ".");
+        if (PAST[actions[0]]) toast(PAST[actions[0]] + " " + (refOf(pr) || titleOf(pr)) + ".");
       }, function (err) { toast(errorText(err)); })
       .then(function () { delete state.pending[pr.id]; return refresh(); });
   }

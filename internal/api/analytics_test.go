@@ -326,3 +326,43 @@ func TestAnalyticsMedianPR(t *testing.T) {
 		t.Fatalf("median_pr with no reviews: %+v", a.MedianPR)
 	}
 }
+
+// TestAnalyticsRequeued: time back in the queue counts as waiting, so wait,
+// review and author time still add up, and a pick that was put back without
+// a comment is not a review round.
+func TestAnalyticsRequeued(t *testing.T) {
+	cases := []struct {
+		name                 string
+		steps                []step
+		wait, review, author int64
+		rounds               int
+	}{
+		{"from reviewing", []step{
+			{time.Hour, "pick"}, {10 * time.Minute, "requeue"}, {2 * time.Hour, "pick"}, {30 * time.Minute, "done"},
+		}, 3 * 3600, 40 * 60, 0, 1},
+		{"from waiting on author", []step{
+			{time.Hour, "pick"}, {10 * time.Minute, "comment"}, {time.Hour, "requeue"}, {time.Hour, "pick"}, {30 * time.Minute, "done"},
+		}, 2 * 3600, 40 * 60, 3600, 2},
+		{"then dropped", []step{
+			{time.Hour, "pick"}, {10 * time.Minute, "requeue"}, {time.Hour, "drop"},
+		}, 2 * 3600, 10 * 60, 0, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			now := e.now
+			pr := e.lifecycle(now.Add(-24*time.Hour), nil, c.steps...)
+			e.now = now
+			p := findPR(e.analytics("?range=7d"), pr.ID)
+			if p == nil || !eq(p.WaitSeconds, c.wait) || p.ReviewSeconds != c.review || p.AuthorSeconds != c.author || p.Rounds != c.rounds {
+				t.Fatalf("got %+v", p)
+			}
+			if sum := c.wait + c.review + c.author; p.TurnaroundSeconds != sum {
+				t.Fatalf("turnaround %d, phases add up to %d", p.TurnaroundSeconds, sum)
+			}
+			if len(p.Timeline) != len(c.steps)+1 {
+				t.Fatalf("timeline: %+v", p.Timeline)
+			}
+		})
+	}
+}

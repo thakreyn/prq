@@ -587,6 +587,15 @@ a { color: inherit; }
 }
 .done-row .icon-btn { margin-top: -1px; }
 
+.dropped { margin-top: 24px; }
+.dropped summary {
+  width: fit-content;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
 /* Empty */
 
 .row:empty::before,
@@ -626,6 +635,7 @@ a { color: inherit; }
   border: 0;
   background: none;
   text-align: left;
+  white-space: nowrap;
   padding: 6px 8px;
   border-radius: 4px;
   font: 13px/1.2 var(--sans);

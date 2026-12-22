@@ -61,7 +61,7 @@ func (s *Store) ListTrackedGitHub() ([]*PR, error) {
 }
 
 // manualMoveTypes are the events of state moves (see moves in states.go).
-const manualMoveTypes = `'picked','commented','resumed','done','dropped','reopened'`
+const manualMoveTypes = `'picked','commented','resumed','done','dropped','requeued','reopened'`
 
 // LastManualMoves returns, by PR ID, the time of the latest state move that
 // sync did not make: a click, or an agent through the API. Sync ignores

@@ -307,7 +307,7 @@ func (s *Store) closedPRs(since, until string) ([]*ClosedPR, error) {
 	rows.Close()
 
 	evs, err := s.db.Query(`SELECT pr_id, type, created_at FROM events
-		WHERE type IN ('reopened','picked','commented','resumed','done','dropped')
+		WHERE type IN ('reopened','requeued','picked','commented','resumed','done','dropped')
 		AND pr_id IN (SELECT p.id FROM prs p WHERE `+where+`)
 		ORDER BY pr_id, created_at, id`, since, until)
 	if err != nil {
@@ -354,10 +354,13 @@ func (p *ClosedPR) lifecycle(evs []Step) {
 
 	state := "queued"
 	since := startT
+	var waited int64 // all time in the queue, also after a requeue
 	for _, e := range evs {
 		t := parseTS(e.At)
 		d := int64(t.Sub(since).Seconds())
 		switch state {
+		case "queued":
+			waited += d
 		case "reviewing":
 			p.ReviewSeconds += d
 		case "waiting_on_author":
@@ -365,9 +368,8 @@ func (p *ClosedPR) lifecycle(evs []Step) {
 		}
 		switch e.Type {
 		case "picked", "resumed":
-			if e.Type == "picked" && p.WaitSeconds == nil {
-				w := int64(t.Sub(startT).Seconds())
-				p.WaitSeconds = &w
+			if e.Type == "picked" && p.PickedAt == nil {
+				p.WaitSeconds = &waited
 				at := e.At
 				p.PickedAt = &at
 			}
@@ -375,6 +377,11 @@ func (p *ClosedPR) lifecycle(evs []Step) {
 			state = "reviewing"
 		case "commented":
 			state = "waiting_on_author"
+		case "requeued":
+			if state == "reviewing" {
+				p.Rounds-- // put back without a comment: not a review round
+			}
+			state = "queued"
 		default: // done, dropped
 			state = "closed"
 		}
