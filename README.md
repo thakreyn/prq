@@ -125,7 +125,26 @@ curl -s -X PUT localhost:7777/api/config -d '{"update_check": false}'
 PRQ_UPDATE_CHECK=off make install
 ```
 
-The plist then sets `PRQ_UPDATE_CHECK=off` in launchd's environment for prq, not a flag, so a binary rollback to a version without the update check still starts. prq only tells you about a release; it never downloads or installs one. To update, follow the release notes.
+The plist then sets `PRQ_UPDATE_CHECK=off` in launchd's environment for prq, not a flag, so a binary rollback to a version without the update check still starts. prq only tells you about a release; it never downloads or installs one. To install it, see [Updating](#updating).
+
+### Updating
+
+When the arrow icon appears, click it and read the release notes first: before 1.0, a minor release can change the API or the database. Then install the version it names (here `v0.4.0`) the way you installed prq.
+
+From a clone, set up with `make install`:
+
+```bash
+cd prq                     # your clone
+git fetch --tags
+git checkout v0.4.0
+make install
+```
+
+`make install` replaces the binary and restarts the service. Your queue in `~/.prq` and your settings (name, sync, update check) are kept. The new version already knows the latest release, so the icon goes away at the dashboard's next refresh, within about 10 seconds.
+
+From a downloaded binary, replace it and restart, as in [Installing a specific version](#installing-a-specific-version). With Go only, `go install github.com/thakreyn/prq@latest`.
+
+If the new version gives you trouble, see [Rolling back](#rolling-back).
 
 ### Installing a specific version
 
