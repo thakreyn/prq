@@ -99,7 +99,7 @@ func newEnv(t *testing.T, cfg ghsync.Config) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apiSrv := httptest.NewServer(api.Handler(st, static, docs.API, "", "test", eng))
+	apiSrv := httptest.NewServer(api.Handler(st, static, docs.API, "", "test", eng, nil))
 	t.Cleanup(apiSrv.Close)
 	t.Cleanup(func() {
 		if strings.Contains(logs.String(), testToken) {

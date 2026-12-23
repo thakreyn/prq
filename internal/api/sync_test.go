@@ -294,7 +294,7 @@ func TestSyncResponseShapes(t *testing.T) {
 	}})
 	var sum map[string]any
 	e.do("GET", "/api/summary", nil, &sum)
-	if got, want := keys(sum), "done_this_week,median_review_seconds,median_wait_seconds,queued,reviewing,sync,waiting_on_author,week_start"; got != want {
+	if got, want := keys(sum), "done_this_week,median_review_seconds,median_wait_seconds,queued,reviewing,sync,update,waiting_on_author,week_start"; got != want {
 		t.Fatalf("summary keys = %s, want %s", got, want)
 	}
 	if got, want := keys(sum["sync"].(map[string]any)), "added,code,enabled,fix,last_run,message,next_run,state,tracked"; got != want {
@@ -307,7 +307,7 @@ func TestSyncResponseShapes(t *testing.T) {
 	}
 	var cfg map[string]any
 	e.do("GET", "/api/config", nil, &cfg)
-	if got := keys(cfg); got != "name,sync" || cfg["sync"] != true {
+	if got := keys(cfg); got != "name,sync,update_check" || cfg["sync"] != true {
 		t.Fatalf("config = %v", cfg)
 	}
 	// The project filter still applies to the counts, not to sync.

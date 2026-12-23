@@ -13,6 +13,7 @@ import (
 
 	"github.com/thakreyn/prq/internal/ghsync"
 	"github.com/thakreyn/prq/internal/store"
+	"github.com/thakreyn/prq/internal/update"
 )
 
 type server struct {
@@ -22,18 +23,22 @@ type server struct {
 	defaultName string
 	// sync is the GitHub sync engine, nil when this build has none.
 	sync ghsync.Syncer
+	// upd is the update checker, nil when there is none (as in tests).
+	upd *update.Checker
+	// version is the running version, for the update status without a checker.
+	version string
 }
 
 // Handler returns the full HTTP handler. static holds the dashboard files
 // (index.html at its root); docs is the API.md served at /api/docs; name is
 // the default greeting name, empty for none; sync is the GitHub sync engine,
-// nil when sync is not built in.
-func Handler(st *store.Store, static fs.FS, docs []byte, name, version string, sync ghsync.Syncer) http.Handler {
-	s := &server{st: st, defaultName: name, sync: sync}
+// nil when sync is not built in; upd checks for new releases, nil for none.
+func Handler(st *store.Store, static fs.FS, docs []byte, name, version string, sync ghsync.Syncer, upd *update.Checker) http.Handler {
+	s := &server{st: st, defaultName: name, sync: sync, upd: upd, version: version}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version, "update": s.updateStatus()})
 	})
 	mux.HandleFunc("GET /api/config", s.getConfig)
 	mux.HandleFunc("PUT /api/config", s.putConfig)

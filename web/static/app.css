@@ -158,6 +158,19 @@ a { color: inherit; }
 }
 .stats .chart-link:hover { background: var(--panel); color: var(--ink); }
 
+/* A newer release: an icon before the analytics link, only when there is one */
+.stats .update-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  color: var(--ok);
+}
+.stats .update-link[hidden] { display: none; }
+.stats .update-link:hover { background: var(--panel); }
+
 /* GitHub sync: an icon at the end of the stats line, details on hover */
 
 .sync { position: relative; display: flex; align-items: center; }

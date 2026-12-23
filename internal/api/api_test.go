@@ -44,7 +44,7 @@ func newEnvSync(t *testing.T, sync ghsync.Syncer) *env {
 		"index.html":     {Data: []byte("<h1>prq</h1>")},
 		"analytics.html": {Data: []byte("<h1>prq analytics</h1>")},
 	}
-	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API"), "Ada", "v1.2.3", sync))
+	e.srv = httptest.NewServer(Handler(st, static, []byte("# prq API"), "Ada", "v1.2.3", sync, nil))
 	t.Cleanup(func() { e.srv.Close(); st.Close() })
 	return e
 }
@@ -655,7 +655,7 @@ func TestConfigName(t *testing.T) {
 		}
 	}
 	// The saved name lives in the database: a fresh handler on the same store sees it.
-	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "Ada", "dev", nil))
+	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "Ada", "dev", nil, nil))
 	defer srv.Close()
 	res, err := http.Get(srv.URL + "/api/config")
 	if err != nil {
@@ -695,7 +695,7 @@ func TestConfigName(t *testing.T) {
 
 func TestConfigWithoutName(t *testing.T) {
 	e := newEnv(t)
-	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "", "dev", nil))
+	srv := httptest.NewServer(Handler(e.st, fstest.MapFS{}, nil, "", "dev", nil, nil))
 	defer srv.Close()
 	res, err := http.Get(srv.URL + "/api/config")
 	if err != nil {

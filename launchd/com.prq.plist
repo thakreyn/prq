@@ -16,6 +16,7 @@
     <string>-github-token-cmd</string>
     <string>__GH_CMD__</string>
   </array>
+  <key>EnvironmentVariables</key><dict><key>PRQ_UPDATE_CHECK</key><string>off</string></dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
