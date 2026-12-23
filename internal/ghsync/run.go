@@ -315,12 +315,17 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 // the last snapshot sync fully handled. Sync acts only on GitHub changes
 // after it, comparing GitHub times with GitHub times, so neither local
 // edits (which bump updated_at) nor a fast or slow local clock can hide a
-// merge. Once sync has acted on a close, the mark is past it, so a PR the
-// user reopens stays open. A PR done by approval is no longer fetched, so
-// its merge can be newer than the mark: sync also ignores a merge or close
-// at or before the user's last reopen. The mark only advances once the moves have
-// gone through or the state machine refused them (the user got there
-// first); after any other failure the next tick tries again.
+// merge, except after a reopen (below). Once sync has acted on a close,
+// the mark is past it, so a PR the user reopens stays open. The mark only
+// advances once the moves have gone through or the state machine refused
+// them (the user got there first); after any other failure the next tick
+// tries again.
+//
+// A PR done by approval is no longer fetched, so its merge can be newer
+// than the mark. Sync therefore also ignores a merge or close at or before
+// the user's last reopen. That time is from the local clock: if it runs
+// fast, a merge just after the reopen is missed, and the user has to finish
+// the PR by hand.
 //
 // Review events (review.go) also skip anything at or before the user's
 // last state move, so a review that a tick sees after the user resumed
@@ -353,14 +358,16 @@ func (e *Engine) update(p *PR, n *prNode, viewer, now string) (moved, closed boo
 			at = n.MergedAt
 		}
 		if (p.SyncedAt == nil || newer(at, *p.SyncedAt)) && newer(at, p.LastManualReopen) {
-			cur := *p
-			cur.Status = status
-			var handled bool
-			closed, handled = e.close(&cur, n, at, reviewed)
-			if !handled {
-				return moved, closed
+			if !closed { // else an approval in this tick finished it
+				cur := *p
+				cur.Status = status
+				var handled bool
+				closed, handled = e.close(&cur, n, at, reviewed)
+				if !handled {
+					return moved, false
+				}
+				moved = moved || closed
 			}
-			moved = moved || closed
 			dirty = true
 		}
 		mark = latest(mark, at)

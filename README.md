@@ -288,7 +288,7 @@ Then:
 | A PR you reviewed but did not approve is merged or closed | `done` (picked first if it was still queued) |
 | A PR you did not review is merged or closed | `dropped` |
 
-Once you approve, prq stops following the PR: it does not record the merge, and later comments, pushes or a dismissed approval do not bring it back. Only a new review request that names you does. If you then review it without approving before the next sync, the PR can stay `done`.
+Once you approve, prq stops following the PR: it does not record the merge, and later comments, change requests, pushes or a dismissed approval do not bring it back. Only a new review request that names you does. If you then review it without approving before the next sync, the PR can stay `done`.
 
 A push alone does not move a PR: only a new review request does. Draft (pending) reviews, dismissed reviews and replies in review threads move nothing, and neither do reviews on PRs you wrote. A review with no summary and only line comments ("Add single comment") counts as a review. Only a request that names you counts. A request to a team never moves a PR: prq cannot tell which teams you are on, and code owner rules add teams by themselves. A PR you are asked to review only through a team is still added and closed as above.
 
@@ -298,7 +298,7 @@ If you move a PR yourself, sync leaves it alone. It only acts on GitHub changes 
 
 Sync compares the time of your last move, from this computer's clock, with times from GitHub. If the clock is wrong by some seconds, a GitHub change made within those seconds of your move can be ignored or counted. Keep the clock set automatically, as macOS does by default.
 
-Times in the review analytics come from when sync saw a change, not from GitHub. A PR you review entirely on GitHub is picked and commented in the same sync, so that round shows a review time of zero.
+Times in the review analytics come from when sync saw a change, not from GitHub. A PR you review entirely on GitHub is picked and commented (or, if you approve, picked and done) in the same sync, so that round shows a review time of zero.
 
 Sync does **not** set priorities, write anything to GitHub, or sync GitLab or Bitbucket. Those may come later ([#12](https://github.com/thakreyn/prq/issues/12)).
 
