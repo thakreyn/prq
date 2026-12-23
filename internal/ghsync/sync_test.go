@@ -101,8 +101,9 @@ func TestStaleFetchDoesNotUndoManualMove(t *testing.T) {
 		if got := st.get(p.ID).Status; got != "queued" {
 			t.Fatalf("sync undid the reopen: status %s, moves %v", got, st.actions(p.ID))
 		}
-		// GitHub reopens and closes it again: that is news, so sync acts.
-		closeAt(n, "CLOSED", ago(time.Minute))
+		// GitHub reopens and closes it again, after the user's reopen: that
+		// is news, so sync acts.
+		closeAt(n, "CLOSED", ago(-time.Minute))
 		e.RunNow(context.Background())
 		if got := st.get(p.ID).Status; got != "dropped" {
 			t.Fatalf("a new close should drop it, got %s", got)

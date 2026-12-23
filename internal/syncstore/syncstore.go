@@ -59,33 +59,46 @@ func (s Adapter) FindByRepoNumber(host, repo string, number int64) (*ghsync.PR, 
 		return nil, err
 	}
 	out := toSyncPR(p)
-	manual, err := s.st.LastManualMoves(p.ID)
-	if err != nil {
-		return nil, err
-	}
-	out.LastManualMove = manual[p.ID]
-	return out, nil
+	return out, s.addManual(out)
 }
 
 func (s Adapter) ListTrackedGitHub() ([]*ghsync.PR, error) {
-	prs, err := s.st.ListTrackedGitHub()
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, len(prs))
-	for i, p := range prs {
-		ids[i] = p.ID
-	}
-	manual, err := s.st.LastManualMoves(ids...)
+	return s.toSyncPRs(s.st.ListTrackedGitHub())
+}
+
+func (s Adapter) ListApprovedGitHub(since string) ([]*ghsync.PR, error) {
+	return s.toSyncPRs(s.st.ListApprovedGitHub(since))
+}
+
+func (s Adapter) toSyncPRs(prs []*store.PR, err error) ([]*ghsync.PR, error) {
 	if err != nil {
 		return nil, err
 	}
 	out := make([]*ghsync.PR, len(prs))
 	for i, p := range prs {
 		out[i] = toSyncPR(p)
-		out[i].LastManualMove = manual[p.ID]
 	}
-	return out, nil
+	return out, s.addManual(out...)
+}
+
+// addManual fills in the times of the user's last move and last reopen.
+func (s Adapter) addManual(prs ...*ghsync.PR) error {
+	ids := make([]int64, len(prs))
+	for i, p := range prs {
+		ids[i] = p.ID
+	}
+	moves, err := s.st.LastManualMoves(ids...)
+	if err != nil {
+		return err
+	}
+	reopens, err := s.st.LastManualReopens(ids...)
+	if err != nil {
+		return err
+	}
+	for _, p := range prs {
+		p.LastManualMove, p.LastManualReopen = moves[p.ID], reopens[p.ID]
+	}
+	return nil
 }
 
 func (s Adapter) SetSyncFields(id int64, remoteID, lastReviewSHA *string, syncedAt string) error {

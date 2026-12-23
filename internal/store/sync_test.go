@@ -358,6 +358,80 @@ func TestLastManualMoves(t *testing.T) {
 	}
 }
 
+// TestListApprovedGitHub: only github.com PRs whose latest done was sync
+// acting on an approval, not before since.
+func TestListApprovedGitHub(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	st.Now = func() time.Time { return now }
+	approved := map[string]any{"source": "github", "github_event": "review_approved"}
+	merged := map[string]any{"source": "github", "github_event": "merged"}
+	finish := func(link string, data map[string]any) *PR {
+		pr := mustCreate(t, st, NewPR{Link: link})
+		for _, a := range []string{"pick", "done"} {
+			if _, err := st.MoveWithData(pr.ID, a, "", data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return pr
+	}
+	finish("https://github.com/acme/api/pull/1", approved) // an hour before since
+	now = now.Add(time.Hour)
+	since := now.Format(TimeFormat)
+	want := finish("https://github.com/acme/api/pull/2", approved)
+	finish("https://github.com/acme/api/pull/3", merged)
+	finish("https://github.com/acme/api/pull/4", nil)
+	finish("https://gitlab.com/acme/api/-/merge_requests/5", approved)
+	again := finish("https://github.com/acme/api/pull/6", approved)
+	for _, a := range []string{"reopen", "pick", "done"} { // then finished by hand
+		if _, err := st.Move(again.ID, a, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back := finish("https://github.com/acme/api/pull/7", approved)
+	if _, err := st.Move(back.ID, "reopen", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.ListApprovedGitHub(since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != want.ID {
+		t.Fatalf("got %d PRs %+v, want only PR %d", len(got), got, want.ID)
+	}
+}
+
+// TestLastManualReopens: only the user's reopens count, not sync's and not
+// other moves.
+func TestLastManualReopens(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	a := mustCreate(t, st, NewPR{Link: "https://github.com/acme/api/pull/1"})
+	b := mustCreate(t, st, NewPR{Link: "https://github.com/acme/api/pull/2"})
+	github := map[string]any{"source": "github"}
+	for i, m := range []struct {
+		id     int64
+		action string
+		data   map[string]any
+	}{
+		{a.ID, "drop", nil}, {a.ID, "reopen", nil}, {a.ID, "pick", nil}, // a: minute 2
+		{b.ID, "drop", nil}, {b.ID, "reopen", github},
+	} {
+		at := now.Add(time.Duration(i+1) * time.Minute)
+		st.Now = func() time.Time { return at }
+		if _, err := st.MoveWithData(m.id, m.action, "", m.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.LastManualReopens(a.ID, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (map[int64]string{a.ID: "2026-10-28T12:02:00Z"}); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
 // TestRequeueIsAManualMove: without this, sync would replay a GitHub review
 // older than the requeue and take the PR out of the queue again.
 func TestRequeueIsAManualMove(t *testing.T) {

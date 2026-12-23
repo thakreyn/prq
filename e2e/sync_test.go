@@ -3,6 +3,7 @@ package e2e
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thakreyn/prq/internal/fakegithub"
 	"github.com/thakreyn/prq/internal/ghsync"
@@ -60,9 +61,10 @@ func TestSyncScenario(t *testing.T) {
 		t.Fatalf("added event data = %v, want source github", d)
 	}
 
-	// The user picks it; GitHub records the review and the merge.
+	// The user picks it; GitHub records a review that does not approve, and
+	// the merge.
 	e.move(p.ID, "pick")
-	e.gh.Review(shop, true, "APPROVED", "c0ffee")
+	e.gh.Review(shop, true, "CHANGES_REQUESTED", "c0ffee")
 	e.gh.Close(shop, true)
 	if s := e.run(); s.Code != ghsync.CodeOK {
 		t.Fatalf("run = %+v", s)
@@ -144,11 +146,13 @@ func TestSyncReviewScenario(t *testing.T) {
 	e.gh.RequestReview("acme/shop", 12, "", "")
 	step("requested again", "reviewing", "rerequested")
 	e.gh.Review(shop, true, "APPROVED", "bbb")
-	step("approved", "waiting_on_author", "review_approved")
-	e.gh.Close(shop, true)
-	step("merged", "done", "merged")
-	if got := len(e.events(e.pr(shop).ID)); got != 6 { // added, picked, commented, resumed, commented, done
-		t.Fatalf("%d events, want 6: %+v", got, e.events(e.pr(shop).ID))
+	step("approved", "done", "review_approved")
+	e.gh.Review(shop, true, "CHANGES_REQUESTED", "bbb")
+	step("changes after the approval", "waiting_on_author", "review_changes_requested")
+	e.gh.Review(shop, true, "APPROVED", "ccc")
+	step("approved again", "done", "review_approved")
+	if got := len(e.events(e.pr(shop).ID)); got != 9 { // added, picked, commented, resumed, done, reopened, picked, commented, done
+		t.Fatalf("%d events, want 9: %+v", got, e.events(e.pr(shop).ID))
 	}
 
 	api := e.gh.RequestReview("acme/api", 3, "Rate limits", "bob")
@@ -175,5 +179,28 @@ func TestSyncReviewScenario(t *testing.T) {
 	e.run()
 	if p := e.pr(api); p.Status != "waiting_on_author" {
 		t.Fatalf("line comment then reply: %s, want waiting_on_author", p.Status)
+	}
+}
+
+// TestReopenAfterApprovalAndMerge: sync leaves alone a PR the user brings
+// back after it was approved and merged, through the real store.
+func TestReopenAfterApprovalAndMerge(t *testing.T) {
+	e := newEnv(t, ghsync.Config{DefaultOn: true})
+	id := e.gh.RequestReview("acme/shop", 12, "Refund flow", "alice")
+	e.run()
+	e.gh.Review(id, true, "APPROVED", "aaa")
+	e.run()
+	p := e.pr(id)
+	if p.Status != "done" {
+		t.Fatalf("approved: %s, want done", p.Status)
+	}
+	e.gh.Close(id, true)
+	// The fake's clock runs ahead of ours; the user acts after the merge.
+	e.store.Now = func() time.Time { return time.Now().Add(time.Minute) }
+	e.move(p.ID, "reopen")
+	e.move(p.ID, "pick")
+	e.run()
+	if p := e.pr(id); p.Status != "reviewing" {
+		t.Fatalf("after the reopen: %s, want reviewing", p.Status)
 	}
 }

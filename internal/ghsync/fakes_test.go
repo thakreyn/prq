@@ -128,6 +128,9 @@ func (f *fakeStore) MoveWithData(id int64, action, note string, data map[string]
 	p.Status, p.UpdatedAt = m.to, nowStr()
 	if data["source"] != "github" {
 		p.LastManualMove = p.UpdatedAt
+		if action == "reopen" {
+			p.LastManualReopen = p.UpdatedAt
+		}
 	}
 	f.moves = append(f.moves, fakeMove{id, action, data})
 	return copyPR(p), nil
@@ -150,6 +153,24 @@ func (f *fakeStore) ListTrackedGitHub() ([]*PR, error) {
 	var out []*PR
 	for _, p := range f.prs {
 		if strings.Contains(p.Link, "github.com") && (p.Status == "queued" || p.Status == "reviewing" || p.Status == "waiting_on_author") {
+			out = append(out, copyPR(p))
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) ListApprovedGitHub(since string) ([]*PR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	last := map[int64]any{}
+	for _, m := range f.moves {
+		if m.Action == "done" {
+			last[m.ID] = m.Data["github_event"]
+		}
+	}
+	var out []*PR
+	for _, p := range f.prs {
+		if p.Status == "done" && last[p.ID] == evApproved && !newer(since, p.UpdatedAt) {
 			out = append(out, copyPR(p))
 		}
 	}

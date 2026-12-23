@@ -9,9 +9,11 @@ import (
 // the PR's floor into a list of events, in GitHub time order, and makes the
 // moves each one calls for from the PR's status at that point:
 //
-//	you comment or request changes   queued: pick, comment; reviewing: comment
-//	you approve                      the same: the PR waits for the merge
-//	your review is requested again   waiting_on_author: resume
+//	you comment or request changes   queued: pick, comment; reviewing: comment;
+//	                                 changes, done: reopen, pick, comment
+//	you approve                      queued: pick, done; reviewing or
+//	                                 waiting_on_author: done
+//	your review is requested again   waiting_on_author: resume; done: reopen
 //	your request is removed, and     queued: drop
 //	  you have not reviewed
 //
@@ -134,16 +136,30 @@ func (n *prNode) threadReply(r *review) bool {
 // steps are the moves an event calls for from a status.
 func steps(kind, status string) []string {
 	switch kind {
-	case evCommented, evChangesRequested, evApproved:
+	case evApproved:
+		switch status {
+		case "queued":
+			return []string{"pick", "done"}
+		case "reviewing", "waiting_on_author":
+			return []string{"done"}
+		}
+	case evCommented, evChangesRequested:
 		switch status {
 		case "queued":
 			return []string{"pick", "comment"}
 		case "reviewing":
 			return []string{"comment"}
+		case "done": // approved before; a comment alone does not take that back
+			if kind == evChangesRequested {
+				return []string{"reopen", "pick", "comment"}
+			}
 		}
 	case evRerequested:
-		if status == "waiting_on_author" {
+		switch status {
+		case "waiting_on_author":
 			return []string{"resume"}
+		case "done": // approved before
+			return []string{"reopen"}
 		}
 	case evRequestRemoved:
 		if status == "queued" {

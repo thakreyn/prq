@@ -60,6 +60,35 @@ func (s *Store) ListTrackedGitHub() ([]*PR, error) {
 	return out, nil
 }
 
+// ListApprovedGitHub returns the github.com PRs that sync moved to done for
+// the user's approval at or after since. One the user finished, or brought
+// back and finished again, is theirs and not listed.
+func (s *Store) ListApprovedGitHub(since string) ([]*PR, error) {
+	t, err := ParseTime(since)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(prSelect+` WHERE p.status = 'done' AND p.closed_at >= ? AND
+		(SELECT json_extract(e.data, '$.github_event') FROM events e
+			WHERE e.pr_id = p.id AND e.type = 'done' ORDER BY e.id DESC LIMIT 1) = 'review_approved'
+		ORDER BY p.closed_at DESC, p.id DESC`, t)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*PR{}
+	for rows.Next() {
+		p, err := scanPR(rows)
+		if err != nil {
+			return nil, err
+		}
+		if LinkHost(p.Link) == "github.com" {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
 // manualMoveTypes are the events of state moves (see moves in states.go).
 const manualMoveTypes = `'picked','commented','resumed','done','dropped','requeued','reopened'`
 
@@ -68,6 +97,18 @@ const manualMoveTypes = `'picked','commented','resumed','done','dropped','requeu
 // GitHub events at or before it, so a stale event never undoes a move the
 // user made between two ticks. Other edits (priority, tags) do not count.
 func (s *Store) LastManualMoves(ids ...int64) (map[int64]string, error) {
+	return s.lastManual(manualMoveTypes, ids)
+}
+
+// LastManualReopens is LastManualMoves for reopens alone. Sync ignores a
+// merge or close at or before it.
+func (s *Store) LastManualReopens(ids ...int64) (map[int64]string, error) {
+	return s.lastManual(`'reopened'`, ids)
+}
+
+// lastManual returns, by PR ID, the time of the latest event of types (a
+// SQL list) that sync did not make.
+func (s *Store) lastManual(types string, ids []int64) (map[int64]string, error) {
 	out := map[int64]string{}
 	if len(ids) == 0 {
 		return out, nil
@@ -77,7 +118,7 @@ func (s *Store) LastManualMoves(ids ...int64) (map[int64]string, error) {
 		args[i] = id
 	}
 	rows, err := s.db.Query(`SELECT pr_id, max(created_at) FROM events
-		WHERE type IN (`+manualMoveTypes+`)
+		WHERE type IN (`+types+`)
 		AND coalesce(json_extract(data, '$.source'), '') <> 'github'
 		AND pr_id IN (?`+strings.Repeat(",?", len(ids)-1)+`) GROUP BY pr_id`, args...)
 	if err != nil {
