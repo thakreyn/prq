@@ -128,6 +128,9 @@ func (f *fakeStore) MoveWithData(id int64, action, note string, data map[string]
 	p.Status, p.UpdatedAt = m.to, nowStr()
 	if data["source"] != "github" {
 		p.LastManualMove = p.UpdatedAt
+		if action == "reopen" {
+			p.LastManualReopen = p.UpdatedAt
+		}
 	}
 	f.moves = append(f.moves, fakeMove{id, action, data})
 	return copyPR(p), nil

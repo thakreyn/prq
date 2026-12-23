@@ -68,6 +68,18 @@ const manualMoveTypes = `'picked','commented','resumed','done','dropped','requeu
 // GitHub events at or before it, so a stale event never undoes a move the
 // user made between two ticks. Other edits (priority, tags) do not count.
 func (s *Store) LastManualMoves(ids ...int64) (map[int64]string, error) {
+	return s.lastManual(manualMoveTypes, ids)
+}
+
+// LastManualReopens is LastManualMoves for reopens alone. Sync ignores a
+// merge or close at or before it.
+func (s *Store) LastManualReopens(ids ...int64) (map[int64]string, error) {
+	return s.lastManual(`'reopened'`, ids)
+}
+
+// lastManual returns, by PR ID, the time of the latest event of types (a
+// SQL list) that sync did not make.
+func (s *Store) lastManual(types string, ids []int64) (map[int64]string, error) {
 	out := map[int64]string{}
 	if len(ids) == 0 {
 		return out, nil
@@ -77,7 +89,7 @@ func (s *Store) LastManualMoves(ids ...int64) (map[int64]string, error) {
 		args[i] = id
 	}
 	rows, err := s.db.Query(`SELECT pr_id, max(created_at) FROM events
-		WHERE type IN (`+manualMoveTypes+`)
+		WHERE type IN (`+types+`)
 		AND coalesce(json_extract(data, '$.source'), '') <> 'github'
 		AND pr_id IN (?`+strings.Repeat(",?", len(ids)-1)+`) GROUP BY pr_id`, args...)
 	if err != nil {

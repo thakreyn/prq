@@ -316,7 +316,9 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 // after it, comparing GitHub times with GitHub times, so neither local
 // edits (which bump updated_at) nor a fast or slow local clock can hide a
 // merge. Once sync has acted on a close, the mark is past it, so a PR the
-// user reopens stays open. The mark only advances once the moves have
+// user reopens stays open. A PR done by approval is no longer fetched, so
+// its merge can be newer than the mark: sync also ignores a merge or close
+// at or before the user's last reopen. The mark only advances once the moves have
 // gone through or the state machine refused them (the user got there
 // first); after any other failure the next tick tries again.
 //
@@ -339,23 +341,24 @@ func (e *Engine) update(p *PR, n *prNode, viewer, now string) (moved, closed boo
 		data := map[string]any{"source": "github", "github_event": ev.kind, "github_at": ev.at}
 		did, after, ok := e.moves(p.ID, status, steps(ev.kind, status), data)
 		if !ok {
-			return moved, false
+			return moved, isClosed(after)
 		}
 		moved, status = moved || did, after
 	}
+	closed = isClosed(status)
 
 	if n.State == "CLOSED" || n.State == "MERGED" {
 		at := n.ClosedAt
 		if n.MergedAt != "" {
 			at = n.MergedAt
 		}
-		if p.SyncedAt == nil || newer(at, *p.SyncedAt) {
+		if (p.SyncedAt == nil || newer(at, *p.SyncedAt)) && newer(at, p.LastManualReopen) {
 			cur := *p
 			cur.Status = status
 			var handled bool
 			closed, handled = e.close(&cur, n, at, reviewed)
 			if !handled {
-				return moved, false
+				return moved, closed
 			}
 			moved = moved || closed
 			dirty = true
@@ -482,8 +485,11 @@ func (e *Engine) close(p *PR, n *prNode, at string, reviewed bool) (closed, hand
 		}
 	}
 	_, after, ok := e.moves(p.ID, p.Status, steps, data)
-	return after == "done" || after == "dropped", ok
+	return isClosed(after), ok
 }
+
+// isClosed reports whether a PR with status has left the open queue.
+func isClosed(status string) bool { return status == "done" || status == "dropped" }
 
 // addResult is what add did with a requested PR.
 type addResult int
@@ -501,8 +507,8 @@ const (
 // A new PR gets its mark at once, so its first tick does not take its
 // history for news. If prq has the PR as done or dropped and the viewer's
 // review was requested after the floor (the mark, and the user's last
-// state move), it is reopened: a request the user had already seen when
-// they dropped it never brings it back.
+// state move) and not reviewed since, it is reopened: a request the user
+// had already seen when they dropped it never brings it back.
 func (e *Engine) add(n *prNode, viewer, now string) addResult {
 	st := e.cfg.Store
 	if n.State != "OPEN" || n.Number <= 0 || n.Repository.NameWithOwner == "" {
@@ -552,7 +558,7 @@ func (e *Engine) add(n *prNode, viewer, now string) addResult {
 // again.
 func (e *Engine) addExisting(p *PR, n *prNode, viewer, mark string) addResult {
 	f := latest(ptrStr(p.SyncedAt), p.LastManualMove)
-	open := p.Status != "done" && p.Status != "dropped"
+	open := !isClosed(p.Status)
 	if open || f == "" {
 		// Backfill the remote ID; for a closed PR never seen by sync nor
 		// moved by hand, set the mark only.
@@ -561,10 +567,12 @@ func (e *Engine) addExisting(p *PR, n *prNode, viewer, mark string) addResult {
 		}
 		return addNothing
 	}
+	// The request must be the last event: a review after it answered it.
 	var at string
-	for _, t := range n.viewerRequests(viewer) {
-		if newer(t, f) {
-			at = latest(at, t)
+	for _, ev := range n.reviewEvents(viewer, f) {
+		at = ""
+		if ev.kind == evRerequested {
+			at = ev.at
 		}
 	}
 	if at == "" {
