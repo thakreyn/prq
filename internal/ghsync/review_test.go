@@ -2,6 +2,7 @@ package ghsync
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -49,10 +50,10 @@ func TestReviewDecisionTable(t *testing.T) {
 		{"comment, waiting", "waiting_on_author", review("COMMENTED"), "", "", "waiting_on_author"},
 		{"changes, queued", "queued", review("CHANGES_REQUESTED"), evChangesRequested, "pick,comment", "waiting_on_author"},
 		{"changes, reviewing", "reviewing", review("CHANGES_REQUESTED"), evChangesRequested, "comment", "waiting_on_author"},
-		// Approval waits for the merge: the PR is not done yet.
-		{"approve, queued", "queued", review("APPROVED"), evApproved, "pick,comment", "waiting_on_author"},
-		{"approve, reviewing", "reviewing", review("APPROVED"), evApproved, "comment", "waiting_on_author"},
-		{"approve, waiting", "waiting_on_author", review("APPROVED"), "", "", "waiting_on_author"},
+		// Approval finishes the PR, without waiting for the merge.
+		{"approve, queued", "queued", review("APPROVED"), evApproved, "pick,done", "done"},
+		{"approve, reviewing", "reviewing", review("APPROVED"), evApproved, "done", "done"},
+		{"approve, waiting", "waiting_on_author", review("APPROVED"), evApproved, "done", "done"},
 		{"dismissed", "reviewing", review("DISMISSED"), "", "", "reviewing"},
 		{"draft", "queued", review("PENDING"), "", "", "queued"},
 		{"rerequest, waiting", "waiting_on_author", rerequest, evRerequested, "resume", "reviewing"},
@@ -102,16 +103,167 @@ func TestReviewEventsInOrder(t *testing.T) {
 	wantMoves(t, st, p.ID, "resume,comment", "waiting_on_author")
 }
 
-// TestApproveThenMerge: approval waits on the author; the merge finishes.
+// TestApproveThenMerge: the approval finishes the PR and takes it out of
+// the tracked count; the merge changes nothing, also in the same tick.
 func TestApproveThenMerge(t *testing.T) {
 	e, st, gh, _ := newEngine(t)
 	p, n := tracked(t, st, gh, "reviewing")
 	reviewedBy(n, true, "APPROVED", "a")
-	e.RunNow(context.Background())
-	wantMoves(t, st, p.ID, "comment", "waiting_on_author")
+	if s := e.RunNow(context.Background()); s.Tracked != 0 {
+		t.Fatalf("tracked = %d after the approval, want 0", s.Tracked)
+	}
+	wantMoves(t, st, p.ID, "done", "done")
 	closeAt(n, "MERGED", ago(time.Minute))
 	e.RunNow(context.Background())
-	wantMoves(t, st, p.ID, "comment,done", "done")
+	wantMoves(t, st, p.ID, "done", "done")
+
+	e, st, gh, logs := newEngine(t)
+	p, n = tracked(t, st, gh, "reviewing")
+	reviewedBy(n, true, "APPROVED", "a")
+	closeAt(n, "MERGED", ago(time.Minute))
+	if s := e.RunNow(context.Background()); s.Code != CodeOK || s.Tracked != 0 {
+		t.Fatalf("same tick: %+v, logs %q", s, logs.String())
+	}
+	wantMoves(t, st, p.ID, "done", "done")
+	if d := st.moves[0].Data; d["github_event"] != evApproved || d["github_state"] != nil {
+		t.Fatalf("done data = %v, want the approval", d)
+	}
+}
+
+// TestApprovalInOrder: an approval with other review events in one tick.
+func TestApprovalInOrder(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(n map[string]any)
+		moves string
+		final string
+		open  int // tracked PRs after the tick
+	}{
+		{"comment, approve", func(n map[string]any) {
+			reviewAt(n, true, "COMMENTED", "a", ago(3*time.Hour), "Notes")
+			reviewAt(n, true, "APPROVED", "a", ago(2*time.Hour), "")
+		}, "comment,done", "done", 0},
+		{"approve, comment", func(n map[string]any) {
+			reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+			reviewAt(n, true, "COMMENTED", "a", ago(2*time.Hour), "Notes")
+		}, "done", "done", 0},
+		{"approve, requested again", func(n map[string]any) {
+			reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+			timeline(n, "req", "me", false, ago(2*time.Hour))
+			n["updatedAt"] = ago(2 * time.Hour)
+		}, "done,reopen", "queued", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e, st, gh, _ := newEngine(t)
+			p, n := tracked(t, st, gh, "reviewing")
+			c.setup(n)
+			gh.requested = []map[string]any{n}
+			if s := e.RunNow(context.Background()); s.Tracked != c.open {
+				t.Fatalf("tracked = %d, want %d", s.Tracked, c.open)
+			}
+			e.RunNow(context.Background())
+			wantMoves(t, st, p.ID, c.moves, c.final)
+		})
+	}
+}
+
+// TestReapprovedBeforeTick: a finished PR is requested and approved again
+// before the next tick, while the search still lists it. The request was
+// answered, so the PR stays done.
+func TestReapprovedBeforeTick(t *testing.T) {
+	e, st, gh, _ := newEngine(t)
+	p, n := tracked(t, st, gh, "reviewing")
+	reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+	e.RunNow(context.Background())
+	timeline(n, "req", "me", false, ago(2*time.Hour))
+	reviewAt(n, true, "APPROVED", "b", ago(time.Hour), "")
+	gh.requested = []map[string]any{n}
+	e.RunNow(context.Background())
+	wantMoves(t, st, p.ID, "done", "done")
+}
+
+// TestReopenAfterUnseenMerge: a PR done by approval merges, which sync does
+// not see, and then the user brings it back. Sync must leave it there.
+func TestReopenAfterUnseenMerge(t *testing.T) {
+	e, st, gh, _ := newEngine(t)
+	p, n := tracked(t, st, gh, "reviewing")
+	reviewedBy(n, true, "APPROVED", "a")
+	e.RunNow(context.Background())
+	closeAt(n, "MERGED", ago(time.Minute))
+	st.MoveWithData(p.ID, "reopen", "", nil)
+	st.MoveWithData(p.ID, "pick", "", nil)
+	e.RunNow(context.Background())
+	e.RunNow(context.Background())
+	wantMoves(t, st, p.ID, "done,reopen,pick", "reviewing")
+}
+
+// TestPickAfterMergeStillFinishes: only a reopen outranks an earlier merge.
+// A pick made between the merge and the tick must not hide it for good.
+func TestPickAfterMergeStillFinishes(t *testing.T) {
+	e, st, gh, _ := newEngine(t)
+	p, n := tracked(t, st, gh, "queued")
+	closeAt(n, "MERGED", ago(time.Minute))
+	st.MoveWithData(p.ID, "pick", "", nil)
+	e.RunNow(context.Background())
+	wantMoves(t, st, p.ID, "pick,drop", "dropped")
+}
+
+// TestRemovedRequestLeavesTheCount: a PR dropped by a removed request is no
+// longer tracked.
+func TestRemovedRequestLeavesTheCount(t *testing.T) {
+	e, st, gh, _ := newEngine(t)
+	p, n := tracked(t, st, gh, "queued")
+	timeline(n, "rm", "me", false, ago(time.Hour))
+	if s := e.RunNow(context.Background()); s.Tracked != 0 {
+		t.Fatalf("tracked = %d, want 0", s.Tracked)
+	}
+	wantMoves(t, st, p.ID, "drop", "dropped")
+}
+
+// TestFailedApprovalMoves: a move that fails part way is finished later,
+// and the tracked count is right in the meantime.
+func TestFailedApprovalMoves(t *testing.T) {
+	setup := func(t *testing.T, action, status string) (*Engine, *fakeStore, *fakeGitHub, *fakePR, map[string]any) {
+		st := &failOnce{fakeStore: newFakeStore(), action: action}
+		gh, srv := newFakeGitHub(t, testToken)
+		e := New(Config{Store: st, Token: testToken, GitHubURL: srv.URL, DefaultOn: true, Logf: func(string, ...any) {}})
+		p, n := tracked(t, st.fakeStore, gh, status)
+		reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+		return e, st.fakeStore, gh, p, n
+	}
+	t.Run("done", func(t *testing.T) {
+		e, st, _, p, _ := setup(t, "done", "queued")
+		if s := e.RunNow(context.Background()); s.Tracked != 1 {
+			t.Fatalf("tracked = %d, want 1", s.Tracked)
+		}
+		wantMoves(t, st, p.ID, "pick", "reviewing")
+		e.RunNow(context.Background())
+		wantMoves(t, st, p.ID, "pick,done", "done")
+	})
+	t.Run("reopen", func(t *testing.T) {
+		e, st, gh, p, n := setup(t, "reopen", "reviewing")
+		timeline(n, "req", "me", false, ago(2*time.Hour))
+		gh.requested = []map[string]any{n}
+		if s := e.RunNow(context.Background()); s.Tracked != 1 {
+			t.Fatalf("tracked = %d, want 1", s.Tracked)
+		}
+		wantMoves(t, st, p.ID, "done,reopen", "queued")
+	})
+}
+
+// failOnce fails the first move named action with a database error.
+type failOnce struct {
+	*fakeStore
+	action string
+}
+
+func (f *failOnce) MoveWithData(id int64, action, note string, data map[string]any) (*PR, error) {
+	if action == f.action {
+		f.action = ""
+		return nil, errors.New("database is locked")
+	}
+	return f.fakeStore.MoveWithData(id, action, note, data)
 }
 
 // TestManualMoveBetweenTicksWins: the user reviews on GitHub, then resumes

@@ -358,6 +358,37 @@ func TestLastManualMoves(t *testing.T) {
 	}
 }
 
+// TestLastManualReopens: only the user's reopens count, not sync's and not
+// other moves.
+func TestLastManualReopens(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	a := mustCreate(t, st, NewPR{Link: "https://github.com/acme/api/pull/1"})
+	b := mustCreate(t, st, NewPR{Link: "https://github.com/acme/api/pull/2"})
+	github := map[string]any{"source": "github"}
+	for i, m := range []struct {
+		id     int64
+		action string
+		data   map[string]any
+	}{
+		{a.ID, "drop", nil}, {a.ID, "reopen", nil}, {a.ID, "pick", nil}, // a: minute 2
+		{b.ID, "drop", nil}, {b.ID, "reopen", github},
+	} {
+		at := now.Add(time.Duration(i+1) * time.Minute)
+		st.Now = func() time.Time { return at }
+		if _, err := st.MoveWithData(m.id, m.action, "", m.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.LastManualReopens(a.ID, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (map[int64]string{a.ID: "2026-10-28T12:02:00Z"}); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
 // TestRequeueIsAManualMove: without this, sync would replay a GitHub review
 // older than the requeue and take the PR out of the queue again.
 func TestRequeueIsAManualMove(t *testing.T) {

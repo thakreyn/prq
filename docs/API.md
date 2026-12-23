@@ -125,12 +125,13 @@ Events made by [GitHub sync](#github-sync) rather than a person carry `"source":
 
 | `github_event` | Moves |
 |---|---|
-| `review_commented`, `review_changes_requested`, `review_approved` | `picked` (if queued), then `commented` |
+| `review_commented`, `review_changes_requested` | `picked` (if queued), then `commented` |
+| `review_approved` | `picked` (if queued), then `done` |
 | `rerequested` | `resumed` from `waiting_on_author`, or `reopened` from `done` or `dropped` |
 | `request_removed` | `dropped` from `queued` |
 | `merged`, `closed` | `picked` (if queued and reviewed), then `done`; or `dropped` |
 
-A move made because a PR was merged or closed also holds `github_state` (`merged` or `closed`), as it did before `github_event` existed. When sync picks a queued PR on the way, the `picked` event carries the same data as the move that follows it.
+A move made because a PR was merged or closed also holds `github_state` (`merged` or `closed`), as it did before `github_event` existed. A PR that I approved is `done` from the approval, so its `done` event has no `github_state` and its merge is not recorded. When sync picks a queued PR on the way, the `picked` event carries the same data as the move that follows it.
 
 ```sql
 SELECT * FROM events WHERE json_extract(data, '$.source') = 'github';
@@ -255,7 +256,7 @@ The numbers behind the dashboard header. Optional `?project=name`.
 
 ### GitHub sync
 
-prq can keep the queue in step with GitHub: it adds PRs whose review is requested of me, and moves tracked PRs to `done` (if I reviewed them) or `dropped` (if I did not) when they are merged or closed on GitHub. It does not yet move PRs on review activity. It only reads from GitHub. Sync is opt-in, off on a fresh database, and can be switched on and off with `PUT /api/config` (`{"sync": true}`) or from the sync icon on the dashboard. Builds without the sync engine report `"code": "disabled"` with the message `GitHub sync is not available in this build`, and refuse `{"sync": true}` with `409`.
+prq can keep the queue in step with GitHub: it adds PRs whose review is requested of me, and moves tracked PRs as I review them. My approval moves a PR to `done`; comments and change requests move it to `waiting_on_author`. A PR I have not approved moves to `done` (if I reviewed it) or `dropped` (if I did not) when it is merged or closed on GitHub. It only reads from GitHub. Sync is opt-in, off on a fresh database, and can be switched on and off with `PUT /api/config` (`{"sync": true}`) or from the sync icon on the dashboard. Builds without the sync engine report `"code": "disabled"` with the message `GitHub sync is not available in this build`, and refuse `{"sync": true}` with `409`.
 
 #### `GET /api/sync` - sync status
 

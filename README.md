@@ -18,7 +18,7 @@ Review requests come from Slack, email, standups and @-mentions across several h
 - **One queue for every host.** Takes GitHub, GitLab (including self-hosted) and Bitbucket links, and reads the repo and PR number from each.
 - **Priority first, then age.** P0 (urgent) to P3 (low), oldest first within a priority.
 - **A dashboard with no forms.** Pick, comment, resume, finish or drop a PR in one click. Press `P` to pick the head of the queue.
-- **GitHub sync, if you want it.** Off by default. Turn it on from the dashboard and PRs whose review is requested of you appear by themselves, and leave the queue when they are merged or closed. A small icon shows whether sync is working and how to fix it when it is not. See [GitHub sync](#github-sync).
+- **GitHub sync, if you want it.** Off by default. Turn it on from the dashboard and PRs whose review is requested of you appear by themselves, and leave the queue when you approve them or when they are merged or closed. A small icon shows whether sync is working and how to fix it when it is not. See [GitHub sync](#github-sync).
 - **Built for agents.** Agents add and edit PRs through a small JSON API. The server serves its own reference at `/api/docs`, and the repo ships a Claude Code skill.
 - **Analytics.** Press `A` for a page of how reviews went over the last 7, 30 or 90 days: how many you reviewed, how long PRs waited, review rounds, and who asks most. The same numbers are at `GET /api/analytics`.
 - **Knows when to update.** Once a day prq asks GitHub for its latest release, and an icon in the header links to the release notes when there is a newer one. One switch turns it off. See [Update check](#update-check).
@@ -214,7 +214,7 @@ done | dropped ──reopen──▶ queued
 
 On the dashboard, `requeue` is **Back to queue** in a card's `⋯` menu. Dropped PRs from the last 30 days are listed under the completed ones; their `⋯` menu, like a completed PR's, puts them back in the queue, in review or waiting on the author.
 
-Every move is recorded as an event. With [GitHub sync](#github-sync) on, sync makes some of these moves too: it adds PRs (an `added` event), moves them as you review on GitHub and as your review is requested again, and moves them to `done` or `dropped` when they are merged or closed on GitHub (picking a queued PR first if you had reviewed it). Events made by sync carry `"source": "github"` in their `data`, so the log and analytics can tell them from your clicks. Sync only makes moves the state machine allows, and never undoes one of yours: it acts only on GitHub changes newer than its last look at the PR.
+Every move is recorded as an event. With [GitHub sync](#github-sync) on, sync makes some of these moves too: it adds PRs (an `added` event), moves them as you review on GitHub and as your review is requested again, moves them to `done` when you approve them, and to `done` or `dropped` when they are merged or closed on GitHub (picking a queued PR first if you had reviewed it). Events made by sync carry `"source": "github"` in their `data`, so the log and analytics can tell them from your clicks. Sync only makes moves the state machine allows, and never undoes one of yours: it acts only on GitHub changes newer than its last look at the PR.
 
 ## Using it from an agent
 
@@ -280,18 +280,21 @@ Then:
 | On GitHub | In prq |
 |---|---|
 | Your review is requested on a PR not in the queue | Added as `queued`, P2, with title, repo, number and author. `created_at` is when your review was requested, so waits start then. |
-| You comment, request changes or approve | `waiting_on_author` (picked first if it was still queued). An approved PR waits there for the merge. |
+| You approve, with or without a comment | `done` (picked first if it was still queued). It does not wait for the merge. |
+| You comment or request changes | `waiting_on_author` (picked first if it was still queued) |
 | Your review is requested again | `reviewing` (resumed), if it was waiting on the author |
 | Your review request is removed before you reviewed | `dropped`, if it was still queued |
 | Your review is requested again on a PR that is `done` or `dropped` in prq | `queued` (reopened) |
-| A PR you reviewed is merged or closed | `done` (picked first if it was still queued) |
+| A PR you reviewed but did not approve is merged or closed | `done` (picked first if it was still queued) |
 | A PR you did not review is merged or closed | `dropped` |
+
+Once you approve, prq stops following the PR: it does not record the merge, and later comments, pushes or a dismissed approval do not bring it back. Only a new review request that names you does. If you then review it without approving before the next sync, the PR can stay `done`.
 
 A push alone does not move a PR: only a new review request does. Draft (pending) reviews, dismissed reviews and replies in review threads move nothing, and neither do reviews on PRs you wrote. A review with no summary and only line comments ("Add single comment") counts as a review. Only a request that names you counts. A request to a team never moves a PR: prq cannot tell which teams you are on, and code owner rules add teams by themselves. A PR you are asked to review only through a team is still added and closed as above.
 
 PRs you added by hand are matched by host, repository (ignoring case) and number, not by link, so a `…/pull/481/files` link is not added twice. Moves are logged with `"source": "github"` and a `github_event` that says why.
 
-If you move a PR yourself, sync leaves it alone. It only acts on GitHub changes after both its last look at the PR and your last move of it (a pick, comment, resume, done, drop, requeue or reopen, from the dashboard or an agent). So if you resume a PR by hand right after reviewing, the next sync does not move it back, and a PR you drop while it is still requested is only reopened for a request made after you dropped it. An open PR that sync sees for the first time, or that you added by hand, starts from what GitHub shows then: its earlier reviews are history and move nothing. A done or dropped PR is reopened only for a request made after your last move of it, also the first time sync sees it.
+If you move a PR yourself, sync leaves it alone. It only acts on GitHub changes after both its last look at the PR and your last move of it (a pick, comment, resume, done, drop, requeue or reopen, from the dashboard or an agent). A merge or close is the exception: it counts even if you moved the PR since, unless that move was a reopen. So if you resume a PR by hand right after reviewing, the next sync does not move it back; a finished PR you put back in the queue stays there, even if it has been merged; and a PR you drop while it is still requested is only reopened for a request made after you dropped it. An open PR that sync sees for the first time, or that you added by hand, starts from what GitHub shows then: its earlier reviews are history and move nothing. A done or dropped PR is reopened only for a request made after your last move of it, also the first time sync sees it.
 
 Sync compares the time of your last move, from this computer's clock, with times from GitHub. If the clock is wrong by some seconds, a GitHub change made within those seconds of your move can be ignored or counted. Keep the clock set automatically, as macOS does by default.
 
@@ -381,7 +384,7 @@ go test -short ./e2e          # skip the migration test
 scripts/browser.sh            # the sync icon and popover in Chromium
 ```
 
-- `e2e/sync_test.go` runs the real store, sync engine and API against the fake GitHub: turn sync on, a review request is added, picked, merged to `done`, another closed to `dropped`, and a missing token shows in `/api/sync`.
+- `e2e/sync_test.go` runs the real store, sync engine and API against the fake GitHub: turn sync on, a review request is added, picked, reviewed and merged to `done`, an approval moves another to `done` on its own, another closed to `dropped`, and a missing token shows in `/api/sync`.
 - `e2e/migrate_test.go` builds v0.1.0 from its git tag and the working tree, fills a database with v0.1.0, opens it with the new binary (backup, data intact, new columns, a sync), then runs v0.1.0 on it again. It skips when the tag is not available (`git fetch --tags`).
 - `scripts/browser.sh` starts the fake GitHub and a sandbox synced with it (`scripts/sandbox.sh up --github URL`, local mode only), and runs `scripts/browser.js` with Playwright: icon colours, hover and keyboard opening, toggling from the keyboard, Escape. It needs `node` with the `playwright` package and its Chromium (`NODE_PATH` if installed elsewhere); without them it prints SKIP and `make verify` carries on. Set `PRQ_BROWSER=required` to make that a failure. It never installs anything.
 
