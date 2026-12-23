@@ -125,7 +125,8 @@ Events made by [GitHub sync](#github-sync) rather than a person carry `"source":
 
 | `github_event` | Moves |
 |---|---|
-| `review_commented`, `review_changes_requested` | `picked` (if queued), then `commented` |
+| `review_commented` | `picked` (if queued), then `commented` |
+| `review_changes_requested` | `picked` (if queued), then `commented`; or, within 14 days of my approval, `reopened`, `picked`, then `commented` |
 | `review_approved` | `picked` (if queued), then `done` |
 | `rerequested` | `resumed` from `waiting_on_author`, or `reopened` from `done` or `dropped` |
 | `request_removed` | `dropped` from `queued` |
@@ -256,7 +257,7 @@ The numbers behind the dashboard header. Optional `?project=name`.
 
 ### GitHub sync
 
-prq can keep the queue in step with GitHub: it adds PRs whose review is requested of me, and moves tracked PRs as I review them. My approval moves a PR to `done`; comments and change requests move it to `waiting_on_author`. A PR I have not approved moves to `done` (if I reviewed it) or `dropped` (if I did not) when it is merged or closed on GitHub. It only reads from GitHub. Sync is opt-in, off on a fresh database, and can be switched on and off with `PUT /api/config` (`{"sync": true}`) or from the sync icon on the dashboard. Builds without the sync engine report `"code": "disabled"` with the message `GitHub sync is not available in this build`, and refuse `{"sync": true}` with `409`.
+prq can keep the queue in step with GitHub: it adds PRs whose review is requested of me, and moves tracked PRs as I review them. My approval moves a PR to `done`; comments and change requests move it to `waiting_on_author`, a change request also within 14 days after my approval. A PR I have not approved moves to `done` (if I reviewed it) or `dropped` (if I did not) when it is merged or closed on GitHub. It only reads from GitHub. Sync is opt-in, off on a fresh database, and can be switched on and off with `PUT /api/config` (`{"sync": true}`) or from the sync icon on the dashboard. Builds without the sync engine report `"code": "disabled"` with the message `GitHub sync is not available in this build`, and refuse `{"sync": true}` with `409`.
 
 #### `GET /api/sync` - sync status
 

@@ -147,8 +147,12 @@ func TestSyncReviewScenario(t *testing.T) {
 	step("requested again", "reviewing", "rerequested")
 	e.gh.Review(shop, true, "APPROVED", "bbb")
 	step("approved", "done", "review_approved")
-	if got := len(e.events(e.pr(shop).ID)); got != 5 { // added, picked, commented, resumed, done
-		t.Fatalf("%d events, want 5: %+v", got, e.events(e.pr(shop).ID))
+	e.gh.Review(shop, true, "CHANGES_REQUESTED", "bbb")
+	step("changes after the approval", "waiting_on_author", "review_changes_requested")
+	e.gh.Review(shop, true, "APPROVED", "ccc")
+	step("approved again", "done", "review_approved")
+	if got := len(e.events(e.pr(shop).ID)); got != 9 { // added, picked, commented, resumed, done, reopened, picked, commented, done
+		t.Fatalf("%d events, want 9: %+v", got, e.events(e.pr(shop).ID))
 	}
 
 	api := e.gh.RequestReview("acme/api", 3, "Rate limits", "bob")

@@ -273,7 +273,7 @@ On each sync, prq sends one GraphQL request to `https://api.github.com/graphql` 
 
 - your login and how much of the hourly rate limit is left;
 - open pull requests with `review-requested:@me` (in unarchived repositories, oldest first, up to 250): for each, its URL, title, author, state, timestamps, the reviews on it (with their summaries, and for the most recent ones whether they only reply in existing threads) and when review requests were made or removed;
-- the same fields for the GitHub PRs already in your queue that are still open in prq.
+- the same fields for the GitHub PRs already in your queue that are still open in prq, or that your approval finished in the last 14 days.
 
 Then:
 
@@ -282,13 +282,14 @@ Then:
 | Your review is requested on a PR not in the queue | Added as `queued`, P2, with title, repo, number and author. `created_at` is when your review was requested, so waits start then. |
 | You approve, with or without a comment | `done` (picked first if it was still queued). It does not wait for the merge. |
 | You comment or request changes | `waiting_on_author` (picked first if it was still queued) |
+| You request changes after approving | `waiting_on_author` (reopened and picked first), for 14 days after the approval |
 | Your review is requested again | `reviewing` (resumed), if it was waiting on the author |
 | Your review request is removed before you reviewed | `dropped`, if it was still queued |
 | Your review is requested again on a PR that is `done` or `dropped` in prq | `queued` (reopened) |
 | A PR you reviewed but did not approve is merged or closed | `done` (picked first if it was still queued) |
 | A PR you did not review is merged or closed | `dropped` |
 
-Once you approve, prq stops following the PR: it does not record the merge, and later comments, change requests, pushes or a dismissed approval do not bring it back. Only a new review request that names you does. If you then review it without approving before the next sync, the PR can stay `done`.
+Your approval finishes the PR, so prq does not record the merge, and later comments, pushes or a dismissed approval do not bring it back. For 14 days prq keeps reading the PR and, while it is open on GitHub, brings it back if you request changes or your review is requested again. After that, or if you marked the PR done yourself, only a new review request that names you brings it back, and one you answer before the next sync is missed.
 
 A push alone does not move a PR: only a new review request does. Draft (pending) reviews, dismissed reviews and replies in review threads move nothing, and neither do reviews on PRs you wrote. A review with no summary and only line comments ("Add single comment") counts as a review. Only a request that names you counts. A request to a team never moves a PR: prq cannot tell which teams you are on, and code owner rules add teams by themselves. A PR you are asked to review only through a team is still added and closed as above.
 

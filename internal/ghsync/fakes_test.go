@@ -159,6 +159,24 @@ func (f *fakeStore) ListTrackedGitHub() ([]*PR, error) {
 	return out, nil
 }
 
+func (f *fakeStore) ListApprovedGitHub(since string) ([]*PR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	last := map[int64]any{}
+	for _, m := range f.moves {
+		if m.Action == "done" {
+			last[m.ID] = m.Data["github_event"]
+		}
+	}
+	var out []*PR
+	for _, p := range f.prs {
+		if p.Status == "done" && last[p.ID] == evApproved && !newer(since, p.UpdatedAt) {
+			out = append(out, copyPR(p))
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeStore) SetSyncFields(id int64, remoteID, lastReviewSHA *string, syncedAt string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

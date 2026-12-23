@@ -152,6 +152,10 @@ func TestApprovalInOrder(t *testing.T) {
 			timeline(n, "req", "me", false, ago(2*time.Hour))
 			n["updatedAt"] = ago(2 * time.Hour)
 		}, "done,reopen", "queued", 1},
+		{"approve, changes", func(n map[string]any) {
+			reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+			reviewAt(n, true, "CHANGES_REQUESTED", "a", ago(2*time.Hour), "Wait")
+		}, "done,reopen,pick,comment", "waiting_on_author", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -168,23 +172,107 @@ func TestApprovalInOrder(t *testing.T) {
 	}
 }
 
-// TestReapprovedBeforeTick: a finished PR is requested and approved again
-// before the next tick, while the search still lists it. The request was
-// answered, so the PR stays done.
+// TestFollowApproved: what happens on GitHub in the ticks after an approval
+// finished the PR. The search never lists it.
+func TestFollowApproved(t *testing.T) {
+	changes := func(n map[string]any) { reviewAt(n, true, "CHANGES_REQUESTED", "b", ago(time.Hour), "Wait") }
+	request := func(n map[string]any) { timeline(n, "req", "me", false, ago(2*time.Hour)) }
+	cases := []struct {
+		name  string
+		setup func(n map[string]any)
+		moves string
+		final string
+		open  int
+	}{
+		{"nothing", func(n map[string]any) {}, "done", "done", 0},
+		{"comment", func(n map[string]any) { reviewAt(n, true, "COMMENTED", "b", ago(time.Hour), "Nit") }, "done", "done", 0},
+		{"changes", changes, "done,reopen,pick,comment", "waiting_on_author", 1},
+		{"requested, then changes", func(n map[string]any) { request(n); changes(n) },
+			"done,reopen,pick,comment", "waiting_on_author", 1},
+		{"requested, then comment", func(n map[string]any) {
+			request(n)
+			reviewAt(n, true, "COMMENTED", "b", ago(time.Hour), "Notes")
+		}, "done,reopen,pick,comment", "waiting_on_author", 1},
+		{"requested, then approved", func(n map[string]any) {
+			request(n)
+			reviewAt(n, true, "APPROVED", "b", ago(time.Hour), "")
+		}, "done,reopen,pick,done", "done", 0},
+		{"merged", func(n map[string]any) { closeAt(n, "MERGED", ago(time.Minute)) }, "done", "done", 0},
+		{"changes, then merged", func(n map[string]any) { changes(n); closeAt(n, "MERGED", ago(time.Minute)) }, "done", "done", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e, st, gh, _ := newEngine(t)
+			p, n := tracked(t, st, gh, "reviewing")
+			reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+			n["updatedAt"] = ago(3 * time.Hour)
+			e.RunNow(context.Background())
+			wantMoves(t, st, p.ID, "done", "done")
+			c.setup(n)
+			n["updatedAt"] = ago(time.Minute)
+			if s := e.RunNow(context.Background()); s.Tracked != c.open {
+				t.Fatalf("tracked = %d, want %d", s.Tracked, c.open)
+			}
+			e.RunNow(context.Background())
+			wantMoves(t, st, p.ID, c.moves, c.final)
+		})
+	}
+
+	// Changes on a PR that merged ticks ago do not bring it back: no later
+	// merge would finish it.
+	t.Run("changes after a merge sync saw", func(t *testing.T) {
+		e, st, gh, _ := newEngine(t)
+		p, n := tracked(t, st, gh, "reviewing")
+		reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+		closeAt(n, "MERGED", ago(2*time.Hour))
+		e.RunNow(context.Background())
+		changes(n)
+		e.RunNow(context.Background())
+		wantMoves(t, st, p.ID, "done", "done")
+	})
+
+	// After followApproved sync stops reading the PR.
+	t.Run("too old", func(t *testing.T) {
+		e, st, gh, _ := newEngine(t)
+		p, n := tracked(t, st, gh, "reviewing")
+		reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+		e.RunNow(context.Background())
+		p.UpdatedAt = ago(followApproved + time.Hour)
+		changes(n)
+		e.RunNow(context.Background())
+		wantMoves(t, st, p.ID, "done", "done")
+	})
+
+	// The user finished it by hand after bringing it back: theirs.
+	t.Run("finished by hand", func(t *testing.T) {
+		e, st, gh, _ := newEngine(t)
+		p, n := tracked(t, st, gh, "reviewing")
+		reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
+		e.RunNow(context.Background())
+		for _, a := range []string{"reopen", "pick", "done"} {
+			st.MoveWithData(p.ID, a, "", nil)
+		}
+		reviewAt(n, true, "CHANGES_REQUESTED", "b", ago(-time.Hour), "Wait")
+		e.RunNow(context.Background())
+		wantMoves(t, st, p.ID, "done,reopen,pick,done", "done")
+	})
+}
+
+// TestReapprovedBeforeTick: a finished PR that sync no longer follows is
+// requested and approved again before the next tick, while the search still
+// lists it. The request was answered, so the PR stays done.
 func TestReapprovedBeforeTick(t *testing.T) {
 	e, st, gh, _ := newEngine(t)
-	p, n := tracked(t, st, gh, "reviewing")
-	reviewAt(n, true, "APPROVED", "a", ago(3*time.Hour), "")
-	e.RunNow(context.Background())
+	p, n := tracked(t, st, gh, "done")
 	timeline(n, "req", "me", false, ago(2*time.Hour))
 	reviewAt(n, true, "APPROVED", "b", ago(time.Hour), "")
 	gh.requested = []map[string]any{n}
 	e.RunNow(context.Background())
-	wantMoves(t, st, p.ID, "done", "done")
+	wantMoves(t, st, p.ID, "", "done")
 }
 
-// TestReopenAfterUnseenMerge: a PR done by approval merges, which sync does
-// not see, and then the user brings it back. Sync must leave it there.
+// TestReopenAfterUnseenMerge: a PR done by approval merges, no sync runs,
+// and then the user brings it back. Sync must leave it there.
 func TestReopenAfterUnseenMerge(t *testing.T) {
 	e, st, gh, _ := newEngine(t)
 	p, n := tracked(t, st, gh, "reviewing")

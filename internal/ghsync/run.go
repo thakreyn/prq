@@ -20,6 +20,24 @@ type runResult struct {
 	token         string // the token used, only so run can scrub it
 }
 
+// followApproved is how long sync keeps reading a PR that an approval
+// finished, so a change request or a new review request brings it back.
+const followApproved = 14 * 24 * time.Hour
+
+// watched lists the PRs sync reads by ID: the open ones first, then those
+// finished by a recent approval. open is how many are open.
+func (e *Engine) watched() (prs []*PR, open int, err error) {
+	prs, err = e.cfg.Store.ListTrackedGitHub()
+	if err != nil {
+		return nil, 0, err
+	}
+	approved, err := e.cfg.Store.ListApprovedGitHub(e.now().Add(-followApproved).UTC().Format(store.TimeFormat))
+	if err != nil {
+		return nil, 0, err
+	}
+	return append(prs, approved...), len(prs), nil
+}
+
 // syncOnce fetches from GitHub, then writes. The fetch happens with no
 // database work in progress, so a slow GitHub never holds prq's only
 // writer connection.
@@ -31,12 +49,12 @@ func (e *Engine) syncOnce(ctx context.Context) runResult {
 		return res
 	}
 	res.token = token
-	tracked, err := e.cfg.Store.ListTrackedGitHub()
+	watched, open, err := e.watched()
 	if err != nil {
 		res.err = &syncError{code: CodeOffline, detail: "reading the queue: " + err.Error()}
 		return res
 	}
-	snap, ferr := e.fetch(ctx, token, tracked)
+	snap, ferr := e.fetch(ctx, token, watched)
 	if se := asSyncErrorOrNil(ferr); se != nil && se.code == CodeTokenInvalid {
 		// The token may have been refreshed since we cached it (gh auth
 		// refresh): read it again and retry once with a new one.
@@ -45,7 +63,7 @@ func (e *Engine) syncOnce(ctx context.Context) runResult {
 		e.mu.Unlock()
 		if fresh, err := e.tokenFor(ctx); err == nil && fresh != token {
 			res.token = fresh
-			snap, ferr = e.fetch(ctx, fresh, tracked)
+			snap, ferr = e.fetch(ctx, fresh, watched)
 		}
 		if se := asSyncErrorOrNil(ferr); se != nil && se.code == CodeTokenInvalid {
 			e.mu.Lock()
@@ -60,9 +78,9 @@ func (e *Engine) syncOnce(ctx context.Context) runResult {
 	res.rateRemaining, res.capped = snap.rateRemaining, snap.capped
 	e.noteMissing(snap.missing)
 	if snap.viewer != "" {
-		res.added, res.moved, res.tracked = e.apply(snap, tracked)
+		res.added, res.moved, res.tracked = e.apply(snap, watched)
 	} else {
-		res.tracked = len(tracked)
+		res.tracked = open
 	}
 	switch {
 	case ferr != nil:
@@ -250,19 +268,17 @@ func (e *Engine) fetch(ctx context.Context, token string, tracked []*PR) (*snaps
 }
 
 // apply writes what the snapshot calls for, one short store call per
-// change. It re-reads the tracked PRs first, so each decision starts from
+// change. It re-reads the watched PRs first, so each decision starts from
 // the status the user left the PR in, even if they moved it while the
 // fetch was in flight. It returns PRs added, PRs moved (by review events,
-// a merge or close, or a reopen) and the number of tracked PRs after the
+// a merge or close, or a reopen) and the number of open PRs after the
 // run.
 func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int) {
-	st := e.cfg.Store
-	prs, err := st.ListTrackedGitHub()
+	prs, tracked, err := e.watched()
 	if err != nil {
 		e.cfg.Logf("github sync: reading the queue: %v", err)
 		return 0, 0, 0
 	}
-	tracked = len(prs)
 	// GitHub always sends Date. Without a clock safeMark would back off on
 	// every tick and replay the last second for good, so fall back to ours.
 	now := snap.githubNow
@@ -291,8 +307,11 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 		if didMove {
 			moved++
 		}
-		if closed {
+		switch wasClosed := isClosed(p.Status); {
+		case closed && !wasClosed:
 			tracked--
+		case !closed && wasClosed:
+			tracked++
 		}
 	}
 	for _, n := range snap.requested {
@@ -308,8 +327,8 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 	return added, moved, tracked
 }
 
-// update brings one tracked PR in line with GitHub. It reports whether
-// sync moved the PR, and whether the PR left the open queue.
+// update brings one watched PR in line with GitHub. It reports whether
+// sync moved the PR, and whether the PR is now done or dropped.
 //
 // The mark, saved as synced_at, is a GitHub time: the PR's updatedAt in
 // the last snapshot sync fully handled. Sync acts only on GitHub changes
@@ -321,8 +340,8 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 // them (the user got there first); after any other failure the next tick
 // tries again.
 //
-// A PR done by approval is no longer fetched, so its merge can be newer
-// than the mark. Sync therefore also ignores a merge or close at or before
+// A PR done by approval is fetched only for followApproved, and not while
+// sync is off, so its merge can be newer than the mark. Sync therefore also ignores a merge or close at or before
 // the user's last reopen. That time is from the local clock: if it runs
 // fast, a merge just after the reopen is missed, and the user has to finish
 // the PR by hand.
@@ -331,6 +350,8 @@ func (e *Engine) apply(snap *snapshot, before []*PR) (added, moved, tracked int)
 // last state move, so a review that a tick sees after the user resumed
 // the PR by hand does not move it back. A PR with no mark yet gets one,
 // and no review moves: what happened before sync first saw it is history.
+// Nor does a PR that is done and no longer open on GitHub: nothing would
+// finish it again.
 func (e *Engine) update(p *PR, n *prNode, viewer, now string) (moved, closed bool) {
 	sha, reviewed := n.viewerReview()
 	dirty := p.RemoteID == nil || *p.RemoteID != n.ID || p.SyncedAt == nil
@@ -341,7 +362,11 @@ func (e *Engine) update(p *PR, n *prNode, viewer, now string) (moved, closed boo
 	mark := safeMark(latest(n.UpdatedAt, n.CreatedAt), now)
 
 	status := p.Status
-	for _, ev := range n.reviewEvents(viewer, floor(p)) {
+	events := n.reviewEvents(viewer, floor(p))
+	if isClosed(status) && n.State != "OPEN" {
+		events = nil
+	}
+	for _, ev := range events {
 		dirty = true
 		data := map[string]any{"source": "github", "github_event": ev.kind, "github_at": ev.at}
 		did, after, ok := e.moves(p.ID, status, steps(ev.kind, status), data)

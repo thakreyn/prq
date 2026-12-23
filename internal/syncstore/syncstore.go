@@ -63,7 +63,14 @@ func (s Adapter) FindByRepoNumber(host, repo string, number int64) (*ghsync.PR, 
 }
 
 func (s Adapter) ListTrackedGitHub() ([]*ghsync.PR, error) {
-	prs, err := s.st.ListTrackedGitHub()
+	return s.toSyncPRs(s.st.ListTrackedGitHub())
+}
+
+func (s Adapter) ListApprovedGitHub(since string) ([]*ghsync.PR, error) {
+	return s.toSyncPRs(s.st.ListApprovedGitHub(since))
+}
+
+func (s Adapter) toSyncPRs(prs []*store.PR, err error) ([]*ghsync.PR, error) {
 	if err != nil {
 		return nil, err
 	}

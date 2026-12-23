@@ -60,6 +60,35 @@ func (s *Store) ListTrackedGitHub() ([]*PR, error) {
 	return out, nil
 }
 
+// ListApprovedGitHub returns the github.com PRs that sync moved to done for
+// the user's approval at or after since. One the user finished, or brought
+// back and finished again, is theirs and not listed.
+func (s *Store) ListApprovedGitHub(since string) ([]*PR, error) {
+	t, err := ParseTime(since)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(prSelect+` WHERE p.status = 'done' AND p.closed_at >= ? AND
+		(SELECT json_extract(e.data, '$.github_event') FROM events e
+			WHERE e.pr_id = p.id AND e.type = 'done' ORDER BY e.id DESC LIMIT 1) = 'review_approved'
+		ORDER BY p.closed_at DESC, p.id DESC`, t)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*PR{}
+	for rows.Next() {
+		p, err := scanPR(rows)
+		if err != nil {
+			return nil, err
+		}
+		if LinkHost(p.Link) == "github.com" {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
 // manualMoveTypes are the events of state moves (see moves in states.go).
 const manualMoveTypes = `'picked','commented','resumed','done','dropped','requeued','reopened'`
 
